@@ -2,11 +2,12 @@
 """Install H-O-D Superpowers (Hermes + Orca + Devin TUI worker pipeline).
 
 Idempotently installs:
-  1. <devin-config-dir>/worker/write_worker_spec.py
-  2. <devin-config-dir>/worker/contracts/orca-swe-{medium,high,xhigh,max,review}.md
+  1. <devin-config-dir>/worker/{write_worker_spec,review_package,hod_orchestrate}.py
+  2. <devin-config-dir>/worker/contracts/orca-swe-*.md (9 contracts)
   3. <devin-config-dir>/worker/config.implementer.json
   4. <devin-config-dir>/worker/config.reviewer.json
   5. <hermes-home>/skills/autonomous-ai-agents/orca-devin-superpowers/SKILL.md
+  6. <hermes-home>/skills/autonomous-ai-agents/orca-devin-superpowers/references/*.md (4 references)
 
 Never modifies base Devin config.json, Hermes .env, config.yaml, or SOUL.md.
 """
@@ -28,8 +29,14 @@ CONTRACT_NAMES = (
     "orca-swe-high.md",
     "orca-swe-xhigh.md",
     "orca-swe-max.md",
+    "orca-swe-fix.md",
     "orca-swe-review.md",
+    "orca-swe-reverify.md",
+    "orca-swe-final-review.md",
+    "orca-swe-plan-audit.md",
 )
+HELPER_SCRIPTS = ("write_worker_spec.py", "review_package.py", "hod_orchestrate.py")
+SKILL_REFERENCES = ("preflight.md", "fix-loop.md", "final-review.md", "parallel-waves.md")
 HOOK_EVENTS = (
     "SessionStart",
     "PreToolUse",
@@ -174,8 +181,8 @@ def render_skill(
     }
     for key, value in replacements.items():
         text = text.replace(key, value)
-    if "{{" in text and "}}" in text:
-        raise ValueError("Unresolved template placeholder remained in rendered SKILL.md")
+    if "{{" in text:
+        raise ValueError(f"Unresolved template placeholder remained in rendered {template_path.name}")
     return text
 
 
@@ -194,6 +201,16 @@ def copy_file(src: Path, dst: Path, dry_run: bool) -> None:
     shutil.copyfile(src, dst)
 
 
+def copy_helper_script(src: Path, dst: Path, dry_run: bool) -> None:
+    copy_file(src, dst, dry_run)
+    if dry_run or os.name == "nt":
+        return
+    try:
+        dst.chmod(0o755)
+    except OSError:
+        pass
+
+
 def install(
     hermes_home: Path,
     devin_config_dir: Path,
@@ -203,7 +220,9 @@ def install(
 ) -> Dict[str, Any]:
     worker_dir = devin_config_dir / "worker"
     contracts_dst = worker_dir / "contracts"
-    skill_dst = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers" / "SKILL.md"
+    skill_dir = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers"
+    skill_dst = skill_dir / "SKILL.md"
+    references_dst = skill_dir / "references"
 
     base_config_path = devin_config_dir / "config.json"
     base_devin_config = load_json_if_exists(base_config_path)
@@ -228,11 +247,12 @@ def install(
 
     actions: List[str] = []
 
-    # 1. write_worker_spec.py
-    spec_helper_src = REPO_ROOT / "worker" / "write_worker_spec.py"
-    spec_helper_dst = worker_dir / "write_worker_spec.py"
-    copy_file(spec_helper_src, spec_helper_dst, dry_run)
-    actions.append(to_posix_path(spec_helper_dst))
+    # 1. Worker helper scripts
+    for name in HELPER_SCRIPTS:
+        src = REPO_ROOT / "worker" / name
+        dst = worker_dir / name
+        copy_helper_script(src, dst, dry_run)
+        actions.append(to_posix_path(dst))
 
     # 2. contracts/*.md
     for name in CONTRACT_NAMES:
@@ -249,11 +269,19 @@ def install(
         write_text_file(dst, json.dumps(rendered_cfg, indent=2) + "\n", dry_run)
         actions.append(to_posix_path(dst))
 
-    # 4. Hermes skill
-    skill_tmpl = REPO_ROOT / "skill" / "orca-devin-superpowers" / "SKILL.md.tmpl"
+    # 4. Hermes skill and reference docs
+    skill_source_dir = REPO_ROOT / "skill" / "orca-devin-superpowers"
+    skill_tmpl = skill_source_dir / "SKILL.md.tmpl"
     rendered_skill = render_skill(skill_tmpl, worker_dir, python_cmd, hermes_home)
     write_text_file(skill_dst, rendered_skill, dry_run)
     actions.append(to_posix_path(skill_dst))
+
+    for name in SKILL_REFERENCES:
+        reference_tmpl = skill_source_dir / "references" / f"{name}.tmpl"
+        rendered_reference = render_skill(reference_tmpl, worker_dir, python_cmd, hermes_home)
+        reference_dst = references_dst / name
+        write_text_file(reference_dst, rendered_reference, dry_run)
+        actions.append(to_posix_path(reference_dst))
 
     return {
         "ok": True,
@@ -305,6 +333,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  Files ({len(result['files'])}):")
         for f in result["files"]:
             print(f"    - {f}")
+        print("  Recommended: merge snippets/hermes-soul-snippet.md into SOUL.md.")
         for w in result["warnings"]:
             print(f"  WARNING: {w}", file=sys.stderr)
     return 0

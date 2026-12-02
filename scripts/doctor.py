@@ -18,10 +18,47 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from install import (  # noqa: E402
     CONTRACT_NAMES,
+    HELPER_SCRIPTS,
+    SKILL_REFERENCES,
     detect_devin_config_dir,
     detect_hermes_home,
     detect_orca_devin_hook,
 )
+
+REVIEWER_REQUIRED_DENY = (
+    "edit",
+    "web_search",
+    "Exec(git add)",
+    "Exec(git commit)",
+    "Exec(git checkout)",
+    "Exec(git reset)",
+    "Exec(git clean)",
+    "Exec(git push)",
+    "Exec(git merge)",
+    "Exec(git rebase)",
+    "Exec(rm)",
+)
+
+
+def worker_config_issues(cfg: Dict[str, Any], role: str) -> List[str]:
+    issues: List[str] = []
+    read_config_from = cfg.get("read_config_from")
+    if not (isinstance(read_config_from, dict) and read_config_from.get("cloud") is False):
+        issues.append("read_config_from.cloud is not false")
+    if cfg.get("subagents_enabled") is not False:
+        issues.append("top-level subagents_enabled is not false")
+    agent = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+    if "subagent_model" in agent:
+        issues.append("agent.subagent_model is present")
+    deny = cfg.get("permissions", {}).get("deny") if isinstance(cfg.get("permissions"), dict) else []
+    deny_list = deny if isinstance(deny, list) else []
+    if role == "implementer" and "edit" in deny_list:
+        issues.append("implementer denies edit")
+    if role == "reviewer":
+        missing = [entry for entry in REVIEWER_REQUIRED_DENY if entry not in deny_list]
+        if missing:
+            issues.append("reviewer deny missing: " + ", ".join(missing))
+    return issues
 
 
 def run_cmd(cmd: List[str], timeout: int = 15) -> tuple[int, str, str]:
@@ -59,7 +96,9 @@ def check_all(
 
     worker_dir = devin_config_dir / "worker"
     contracts_dir = worker_dir / "contracts"
-    skill_path = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers" / "SKILL.md"
+    skill_dir = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers"
+    skill_path = skill_dir / "SKILL.md"
+    references_dir = skill_dir / "references"
 
     # 1. CLI & runtime checks
     if not skip_cli:
@@ -161,6 +200,14 @@ def check_all(
         "Run `scripts/install.py`.",
     )
 
+    missing_helpers = [name for name in HELPER_SCRIPTS if not (worker_dir / name).is_file()]
+    record(
+        "worker_helpers",
+        not missing_helpers,
+        f"All {len(HELPER_SCRIPTS)} helper scripts present" if not missing_helpers else f"Missing: {', '.join(missing_helpers)}",
+        "Run `scripts/install.py`.",
+    )
+
     missing_contracts = [c for c in CONTRACT_NAMES if not (contracts_dir / c).is_file()]
     record(
         "worker_contracts",
@@ -176,10 +223,13 @@ def check_all(
     if impl_cfg_path.is_file():
         try:
             cfg = json.loads(impl_cfg_path.read_text(encoding="utf-8"))
-            has_isolation = isinstance(cfg.get("read_config_from"), dict) and cfg["read_config_from"].get("cloud") is False
-            denies_edit = "edit" in (cfg.get("permissions", {}).get("deny") or [])
-            impl_ok = has_isolation and not denies_edit
-            impl_detail = f"valid (hooks={'hooks' in cfg}, org_id={'org_id' in (cfg.get('devin') or {})})"
+            issues = worker_config_issues(cfg, "implementer")
+            impl_ok = not issues
+            impl_detail = (
+                f"valid (hooks={'hooks' in cfg}, org_id={'org_id' in (cfg.get('devin') or {})})"
+                if impl_ok
+                else "; ".join(issues)
+            )
         except (OSError, ValueError) as exc:
             impl_detail = f"Invalid JSON: {exc}"
     record("config_implementer", impl_ok, impl_detail, "Run `scripts/install.py`.")
@@ -191,9 +241,9 @@ def check_all(
     if rev_cfg_path.is_file():
         try:
             cfg = json.loads(rev_cfg_path.read_text(encoding="utf-8"))
-            denies_edit = "edit" in (cfg.get("permissions", {}).get("deny") or [])
-            rev_ok = denies_edit
-            rev_detail = f"valid (edit denied={denies_edit}, hooks={'hooks' in cfg})"
+            issues = worker_config_issues(cfg, "reviewer")
+            rev_ok = not issues
+            rev_detail = f"valid ({len(REVIEWER_REQUIRED_DENY)} deny entries verified)" if rev_ok else "; ".join(issues)
         except (OSError, ValueError) as exc:
             rev_detail = f"Invalid JSON: {exc}"
     record("config_reviewer", rev_ok, rev_detail, "Run `scripts/install.py`.")
@@ -208,18 +258,39 @@ def check_all(
         required=not skip_cli,
     )
 
-    # 4. Hermes skill rendered cleanly
-    skill_ok = False
-    skill_detail = f"Missing {skill_path}"
-    if skill_path.is_file():
-        text = skill_path.read_text(encoding="utf-8")
-        unresolved = "{{" in text and "}}" in text
-        has_helper = "write_worker_spec.py" in text
-        skill_ok = (not unresolved) and has_helper
-        skill_detail = str(skill_path) if skill_ok else f"Unresolved template placeholders or missing helper ref in {skill_path}"
+    # 4. Hermes skill and reference docs rendered cleanly
+    rendered_docs = [skill_path] + [references_dir / name for name in SKILL_REFERENCES]
+    missing_docs = [path.name for path in rendered_docs if not path.is_file()]
+    empty_docs: List[str] = []
+    unresolved_docs: List[str] = []
+    has_helper = False
+    if not missing_docs:
+        texts: Dict[Path, str] = {}
+        for path in rendered_docs:
+            text = path.read_text(encoding="utf-8")
+            texts[path] = text
+            if not text.strip():
+                empty_docs.append(path.name)
+            if "{{" in text:
+                unresolved_docs.append(path.name)
+        has_helper = "write_worker_spec.py" in texts[skill_path]
+    skill_ok = not missing_docs and not empty_docs and not unresolved_docs and has_helper
+    if skill_ok:
+        skill_detail = f"SKILL.md plus {len(SKILL_REFERENCES)} references rendered"
+    else:
+        problems = []
+        if missing_docs:
+            problems.append("missing: " + ", ".join(missing_docs))
+        if empty_docs:
+            problems.append("empty: " + ", ".join(empty_docs))
+        if unresolved_docs:
+            problems.append("unresolved placeholders: " + ", ".join(unresolved_docs))
+        if not missing_docs and not has_helper:
+            problems.append("SKILL.md missing write_worker_spec.py reference")
+        skill_detail = "; ".join(problems)
     record("hermes_skill", skill_ok, skill_detail, "Run `scripts/install.py`.")
 
-    # 5. Live smoke test of write_worker_spec.py
+    # 5. Live helper smoke tests
     smoke_ok = False
     smoke_detail = "Skipped (helper or contract missing)"
     medium_contract = contracts_dir / "orca-swe-medium.md"
@@ -238,15 +309,79 @@ def check_all(
                     str(body_p),
                     "--out",
                     str(out_p),
+                    "--validate",
                 ]
             )
             if rc == 0 and out_p.is_file():
                 rendered = out_p.read_text(encoding="utf-8")
                 smoke_ok = "Orca-dispatched implementation worker" in rendered and "## Objective\nSmoke test" in rendered
-                smoke_detail = "write_worker_spec.py concatenation verified"
+                smoke_detail = "write_worker_spec.py concatenation verified" if smoke_ok else "unexpected spec output"
             else:
                 smoke_detail = err or out or f"rc={rc}"
-    record("write_worker_spec_smoke", smoke_ok, smoke_detail, "Re-run `scripts/install.py` and verify Python 3.9+.")
+    record("write_worker_spec_smoke", smoke_ok, smoke_detail, "Re-run `scripts/install.py` and verify Python 3.10+.")
+
+    review_helper = worker_dir / "review_package.py"
+    review_ok = False
+    review_detail = "Skipped (review_package.py missing)"
+    if review_helper.is_file():
+        with tempfile.TemporaryDirectory(prefix="hod-doctor-review-") as tmp:
+            input_p = Path(tmp) / "smoke.txt"
+            out_p = Path(tmp) / "review-package.md"
+            input_p.write_text("doctor smoke\n", encoding="utf-8")
+            rc, out, err = run_cmd(
+                [
+                    sys.executable,
+                    str(review_helper),
+                    "--mode",
+                    "files",
+                    "--files",
+                    str(input_p),
+                    "--out",
+                    str(out_p),
+                ]
+            )
+            if rc == 0 and out_p.is_file():
+                package = out_p.read_text(encoding="utf-8")
+                expected_section = f"## {input_p.as_posix()}"
+                review_ok = "# Review Package" in package and "- Mode: files" in package and expected_section in package
+                review_detail = "review_package.py files-mode output verified" if review_ok else "expected section missing"
+            else:
+                review_detail = err or out or f"rc={rc}"
+    record("review_package_smoke", review_ok, review_detail, "Re-run `scripts/install.py` and verify Python 3.10+.")
+
+    hod_helper = worker_dir / "hod_orchestrate.py"
+    hod_ok = False
+    hod_detail = "Skipped (hod_orchestrate.py or implementer config missing)"
+    if hod_helper.is_file() and impl_cfg_path.is_file():
+        rc, out, err = run_cmd(
+            [
+                sys.executable,
+                str(hod_helper),
+                "launch",
+                "--worktree",
+                "path:repo",
+                "--title",
+                "Smoke",
+                "--config",
+                str(impl_cfg_path),
+                "--model",
+                "swe-2-1-high",
+                "--task",
+                "task_1",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        if rc == 0:
+            try:
+                hod_payload = json.loads(out)
+                hod_ok = hod_payload.get("ok") is True
+                hod_detail = "hod_orchestrate.py dry-run JSON verified" if hod_ok else "dry-run JSON ok was not true"
+            except ValueError as exc:
+                hod_detail = f"invalid JSON output: {exc}"
+        else:
+            hod_detail = err or out or f"rc={rc}"
+    record("hod_orchestrate_smoke", hod_ok, hod_detail, "Re-run `scripts/install.py` and verify Python 3.10+.")
 
     failed_required = [c for c in checks if c["required"] and not c["ok"]]
     return {

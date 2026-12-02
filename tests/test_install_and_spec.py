@@ -18,6 +18,33 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import doctor  # noqa: E402
 import install  # noqa: E402
 
+EXPECTED_CONTRACT_NAMES = (
+    "orca-swe-medium.md",
+    "orca-swe-high.md",
+    "orca-swe-xhigh.md",
+    "orca-swe-max.md",
+    "orca-swe-fix.md",
+    "orca-swe-review.md",
+    "orca-swe-reverify.md",
+    "orca-swe-final-review.md",
+    "orca-swe-plan-audit.md",
+)
+EXPECTED_HELPER_SCRIPTS = ("write_worker_spec.py", "review_package.py", "hod_orchestrate.py")
+EXPECTED_SKILL_REFERENCES = ("preflight.md", "fix-loop.md", "final-review.md", "parallel-waves.md")
+REVIEWER_REQUIRED_DENY = {
+    "edit",
+    "web_search",
+    "Exec(git add)",
+    "Exec(git commit)",
+    "Exec(git checkout)",
+    "Exec(git reset)",
+    "Exec(git clean)",
+    "Exec(git push)",
+    "Exec(git merge)",
+    "Exec(git rebase)",
+    "Exec(rm)",
+}
+
 
 def _setup_installed_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
     """Create a complete, valid installed H-O-D fixture inside tmp_path."""
@@ -167,9 +194,10 @@ class TestInstallerAndDoctor(unittest.TestCase):
             hook_path = tmp_path / "devin-hook.cmd"
             hook_path.write_text("@echo off\n", encoding="utf-8")
 
-            # Dry run makes zero writes
+            # Dry run plans all files but makes zero writes
             dry = install.install(hermes_home, devin_dir, hook_path, "python3", dry_run=True)
             self.assertTrue(dry["ok"])
+            self.assertEqual(len(dry["files"]), 19)
             self.assertFalse((devin_dir / "worker").exists())
             self.assertFalse(hermes_home.exists())
 
@@ -179,25 +207,57 @@ class TestInstallerAndDoctor(unittest.TestCase):
             self.assertTrue(res["org_id_inherited"])
             self.assertEqual(res["warnings"], [])
 
+            worker_dir = devin_dir / "worker"
+            skill_dir = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers"
+            expected_files = (
+                [worker_dir / name for name in EXPECTED_HELPER_SCRIPTS]
+                + [worker_dir / "contracts" / name for name in EXPECTED_CONTRACT_NAMES]
+                + [worker_dir / "config.implementer.json", worker_dir / "config.reviewer.json"]
+                + [skill_dir / "SKILL.md"]
+                + [skill_dir / "references" / name for name in EXPECTED_SKILL_REFERENCES]
+            )
+            self.assertEqual(len(expected_files), 19)
+            self.assertEqual(len(res["files"]), 19)
+            self.assertEqual(set(res["files"]), {path.resolve().as_posix() for path in expected_files})
+            for path in expected_files:
+                self.assertTrue(path.is_file(), f"Missing installed file: {path}")
+                self.assertGreater(path.stat().st_size, 0, f"Empty installed file: {path}")
+
             # Base config untouched
             self.assertEqual(base_cfg_path.read_text(encoding="utf-8"), base_cfg_text)
 
             # Implementer vs reviewer configs
-            impl_cfg = json.loads((devin_dir / "worker" / "config.implementer.json").read_text(encoding="utf-8"))
-            rev_cfg = json.loads((devin_dir / "worker" / "config.reviewer.json").read_text(encoding="utf-8"))
+            impl_cfg = json.loads((worker_dir / "config.implementer.json").read_text(encoding="utf-8"))
+            rev_cfg = json.loads((worker_dir / "config.reviewer.json").read_text(encoding="utf-8"))
             self.assertEqual(impl_cfg["devin"]["org_id"], "org-example-placeholder")
             self.assertEqual(impl_cfg["theme_mode"], "light")
             self.assertEqual(set(impl_cfg["hooks"].keys()), set(install.HOOK_EVENTS))
             self.assertNotIn("permissions", impl_cfg)
-            self.assertEqual(rev_cfg["permissions"]["deny"], ["edit"])
+            for cfg in (impl_cfg, rev_cfg):
+                self.assertIs(cfg["subagents_enabled"], False)
+                self.assertFalse(cfg["read_config_from"]["cloud"])
+                self.assertNotIn("subagent_model", cfg.get("agent", {}))
+            self.assertTrue(REVIEWER_REQUIRED_DENY.issubset(set(rev_cfg["permissions"]["deny"])))
             self.assertEqual(rev_cfg["devin"]["org_id"], "org-example-placeholder")
 
-            # Skill rendered cleanly with no template tokens
-            skill_file = hermes_home / "skills" / "autonomous-ai-agents" / "orca-devin-superpowers" / "SKILL.md"
-            skill_text = skill_file.read_text(encoding="utf-8")
-            self.assertNotIn("{{", skill_text)
+            # Skill and references render cleanly with no template tokens
+            rendered_docs = [skill_dir / "SKILL.md"] + [skill_dir / "references" / name for name in EXPECTED_SKILL_REFERENCES]
+            for doc_path in rendered_docs:
+                text = doc_path.read_text(encoding="utf-8")
+                self.assertTrue(text.strip(), f"Empty rendered doc: {doc_path}")
+                self.assertNotIn("{{", text)
+                self.assertNotIn("\r\n", text)
+            skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("py -3.13", skill_text)
             self.assertIn((devin_dir / "worker").resolve().as_posix(), skill_text)
+
+            # Byte-for-byte idempotency across every installed file
+            installed_paths = [Path(path) for path in res["files"]]
+            before_rerun = {path: path.read_bytes() for path in installed_paths}
+            rerun = install.install(hermes_home, devin_dir, hook_path, "py -3.13", dry_run=False)
+            self.assertTrue(rerun["ok"])
+            self.assertEqual({path: path.read_bytes() for path in installed_paths}, before_rerun)
+            self.assertEqual(base_cfg_path.read_text(encoding="utf-8"), base_cfg_text)
 
             # Doctor passes in file-only mode
             doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
@@ -429,6 +489,72 @@ class TestDoctorFailureDetection(unittest.TestCase):
             self.assertFalse(doc["ok"])
             self.assertFalse(self._check_map(doc)["hermes_skill"]["ok"])
 
+    def test_doctor_fails_when_subagents_enabled_true_or_missing(self) -> None:
+        for config_name in ("config.implementer.json", "config.reviewer.json"):
+            for mutation in ("true", "missing"):
+                with self.subTest(config=config_name, mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                    hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+                    cfg_path = devin_dir / "worker" / config_name
+                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if mutation == "true":
+                        cfg["subagents_enabled"] = True
+                    else:
+                        cfg.pop("subagents_enabled", None)
+                    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+                    doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+                    self.assertFalse(doc["ok"])
+                    check_name = "config_implementer" if "implementer" in config_name else "config_reviewer"
+                    self.assertFalse(self._check_map(doc)[check_name]["ok"])
+
+    def test_doctor_fails_when_reviewer_deny_entry_missing(self) -> None:
+        for denied in ("web_search", "Exec(git commit)"):
+            with self.subTest(denied=denied), tempfile.TemporaryDirectory() as tmp:
+                hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+                rev_path = devin_dir / "worker" / "config.reviewer.json"
+                cfg = json.loads(rev_path.read_text(encoding="utf-8"))
+                cfg["permissions"]["deny"] = [item for item in cfg["permissions"]["deny"] if item != denied]
+                rev_path.write_text(json.dumps(cfg), encoding="utf-8")
+                doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+                self.assertFalse(doc["ok"])
+                self.assertFalse(self._check_map(doc)["config_reviewer"]["ok"])
+
+    def test_doctor_fails_when_worker_helper_missing(self) -> None:
+        for helper_name, smoke_name in (
+            ("review_package.py", "review_package_smoke"),
+            ("hod_orchestrate.py", "hod_orchestrate_smoke"),
+        ):
+            with self.subTest(helper=helper_name), tempfile.TemporaryDirectory() as tmp:
+                hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+                (devin_dir / "worker" / helper_name).unlink()
+                doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+                self.assertFalse(doc["ok"])
+                checks = self._check_map(doc)
+                self.assertFalse(checks["worker_helpers"]["ok"])
+                self.assertFalse(checks[smoke_name]["ok"])
+
+    def test_doctor_fails_when_reference_missing_or_unresolved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+            reference = (
+                hermes_home
+                / "skills"
+                / "autonomous-ai-agents"
+                / "orca-devin-superpowers"
+                / "references"
+                / "fix-loop.md"
+            )
+            original = reference.read_bytes()
+
+            reference.unlink()
+            doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+            self.assertFalse(doc["ok"])
+            self.assertFalse(self._check_map(doc)["hermes_skill"]["ok"])
+
+            reference.write_bytes(original + b"\n{{LEFTOVER}}\n")
+            doc2 = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+            self.assertFalse(doc2["ok"])
+            self.assertFalse(self._check_map(doc2)["hermes_skill"]["ok"])
+
     def test_doctor_fails_when_spec_helper_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
@@ -437,12 +563,18 @@ class TestDoctorFailureDetection(unittest.TestCase):
             self.assertFalse(doc["ok"])
             checks = self._check_map(doc)
             self.assertFalse(checks["write_worker_spec"]["ok"])
+            self.assertFalse(checks["worker_helpers"]["ok"])
             self.assertFalse(checks["write_worker_spec_smoke"]["ok"])
 
 
 class TestRepoTemplatesAndSanitization(unittest.TestCase):
     def test_contracts_and_templates_are_valid(self) -> None:
+        self.assertEqual(install.CONTRACT_NAMES, EXPECTED_CONTRACT_NAMES)
+        self.assertEqual(install.HELPER_SCRIPTS, EXPECTED_HELPER_SCRIPTS)
+        self.assertEqual(install.SKILL_REFERENCES, EXPECTED_SKILL_REFERENCES)
+
         contracts_dir = REPO_ROOT / "worker" / "contracts"
+        self.assertEqual(len(install.CONTRACT_NAMES), 9)
         for name in install.CONTRACT_NAMES:
             path = contracts_dir / name
             self.assertTrue(path.is_file(), f"Missing contract: {name}")
@@ -450,10 +582,14 @@ class TestRepoTemplatesAndSanitization(unittest.TestCase):
 
         impl_tmpl = json.loads((REPO_ROOT / "worker" / "config.implementer.template.json").read_text(encoding="utf-8"))
         rev_tmpl = json.loads((REPO_ROOT / "worker" / "config.reviewer.template.json").read_text(encoding="utf-8"))
-        self.assertFalse(impl_tmpl["read_config_from"]["cloud"])
-        self.assertFalse(rev_tmpl["read_config_from"]["cloud"])
+        for tmpl in (impl_tmpl, rev_tmpl):
+            self.assertFalse(tmpl["read_config_from"]["cloud"])
+            self.assertIs(tmpl["subagents_enabled"], False)
+            self.assertNotIn("subagent_model", tmpl.get("agent", {}))
         self.assertNotIn("edit", impl_tmpl.get("permissions", {}).get("deny", []))
-        self.assertIn("edit", rev_tmpl.get("permissions", {}).get("deny", []))
+        reviewer_deny = rev_tmpl.get("permissions", {}).get("deny", [])
+        self.assertEqual(len(reviewer_deny), 11)
+        self.assertEqual(set(reviewer_deny), REVIEWER_REQUIRED_DENY)
 
     def test_no_personal_paths_or_real_org_ids(self) -> None:
         forbidden_patterns = [
