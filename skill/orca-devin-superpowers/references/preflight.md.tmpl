@@ -1,0 +1,60 @@
+# Preflight Plan Audit
+
+Load this reference before Task 1 when the plan has **>=3 tasks** or touches **multiple files**. Skip it for 1-2 trivial, fully specified tasks; the audit itself would cost more than the risk it removes.
+
+## Purpose
+
+Run one read-only `orca-swe-plan-audit.md` worker at `swe-2-1-xhigh` to catch plan/spec conflicts, dependency gaps, missing verification, and incorrect file ownership before any implementation worker starts. The audit performs static code/path verification only; it does not run tests and must not modify files, git state, or the plan workspace.
+
+## Inputs Hermes Prepares
+
+1. Create `<plan-workspace>` and initialize `<plan-workspace>/progress.md` with `# SDD ledger — plan: <plan file path>`.
+2. Write `<plan-workspace>/preflight-audit-body.md` containing only:
+   - `## Objective` — audit this plan before implementation.
+   - `## Plan Context` — spec path, plan path, ledger path, repo/workspace path, and any approved constraints.
+   - `## Acceptance Criteria & Verification` — require the exact output sections below.
+3. Generate the spec without reading the contract into Hermes context:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/write_worker_spec.py --contract {{DEVIN_WORKER_DIR}}/contracts/orca-swe-plan-audit.md --body <plan-workspace>/preflight-audit-body.md --out <plan-workspace>/preflight-audit-spec.md --validate --require-path <plan> --require-path <spec>
+```
+
+4. Dispatch one fresh read-only Devin TUI worker at `swe-2-1-xhigh`, then end your turn.
+
+## Required Audit Output
+
+The audit must return these sections in `worker_done --body` or a report file:
+
+- `### Conflict Table`
+- `### Plan & Dependency Gaps`
+- `### Brief Enrichment Signatures`
+- `### Audit Verdict`
+
+## Conflict-Table Ledger Format
+
+Copy the audit's decision-relevant rows into `<plan-workspace>/progress.md` in this compact form:
+
+```markdown
+## Preflight Conflict Table
+| ID | Tasks/files affected | Conflict or dependency gap | Ruling | Cost if wrong |
+|---|---|---|---|---|
+| P1 | T2, T4 / <path> | <spec-vs-plan or task-vs-task conflict> | <binding resolution> | <cost if wrong> |
+```
+
+Rules:
+
+- Rule against the approved spec before Task 1, not after implementation has begun.
+- If the plan contradicts the spec, treat the plan as wrong: record `Ruling: ...`, correct the plan or ask the user when the spec is ambiguous, and only then dispatch Task 1.
+- If two tasks touch the same files or test module, reorder, split ownership, or serialize them before fan-out.
+- Do not silently drop an audit finding. Every row ends in `Ruling`, `No conflict`, or a user question.
+
+## Brief Enrichment Signatures
+
+Use the audit's `### Brief Enrichment Signatures` to populate each `task-<N>-brief.md` so Hermes avoids reading target files into paid context and implementation workers do not need repo tours or broad target-file exploration. Preserve only decision-relevant facts, in compact lines such as:
+
+```text
+<path>::<symbol> — <3-5 line signature or invariant> — <why task N needs it>
+<path>::<test-symbol> — <exact assertion/fixture behavior> — <verification impact>
+```
+
+Include exact interpreter commands, path separators, external API signatures, fixture names, and any interface decisions from earlier tasks. Do not paste whole files or large diffs into the brief. After enrichment, proceed with the normal one-fresh-worker-per-task loop.

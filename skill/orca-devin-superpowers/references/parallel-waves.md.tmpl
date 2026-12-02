@@ -1,0 +1,86 @@
+# Parallel Waves in a Grid Tab
+
+Load this reference when fanning out 2-4 independent implementation tasks. Parallelism is for tasks with independent behavior and disjoint write ownership; it is not a way to batch unrelated decisions into one worker.
+
+## 1. Disjoint File-Ownership Rule
+
+A wave is valid only when every task owns a disjoint write set, including tests:
+
+- no two tasks edit the same source file, fixture, snapshot, generated file, or test module;
+- separate test modules are required when two tasks test neighboring behavior;
+- shared interfaces must be frozen before launch or owned by exactly one upstream task;
+- non-git/host-level files, shared envs, and untracked helper modules usually mean serialize rather than parallelize.
+
+If ownership overlaps, split the tasks, sequence them with `--deps`, or batch only truly same-shape mechanical edits into one brief.
+
+## 2. Create Isolated Child Worktrees
+
+Create one Orca child worktree per wave item from the intended epic/base branch and parent worktree:
+
+```bash
+orca worktree create --base-branch <epic> --parent-worktree <parent> --name t<N>-<slug> --json
+```
+
+Do not use raw `git worktree add`. Record each returned selector/path in the wave manifest. Preserve pre-existing and unmerged work; never clean or overwrite a worktree that contains user changes.
+
+## 3. Manifest and Grid Launch
+
+Write a JSON manifest with one entry per task. Include the task id or run/spec information required by `hod_orchestrate.py`, the child worktree selector/path as `cwd` or worktree data, title, contract, model, spec file, and optional dependencies. Keep the manifest on disk; do not paste it into chat.
+
+Launch the wave with:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch-wave --layout grid --parent-worktree <parent> --tab-title "Wave K: <name>" --manifest <plan-workspace>/wave<K>-manifest.json --json
+```
+
+Use `--layout grid` for one labeled monitoring tab in the next tab. The helper uses `--respect-workspace-trust false` in the Devin command when appropriate and auto-confirms only the intended workspace trust prompt when `--auto-trust` is enabled. Grid topology is deterministic:
+
+- 2 workers: 1x2 side-by-side.
+- 3 workers: 1+2, one left pane and two stacked right panes.
+- 4 workers: 2x2 grid.
+
+Every pane gets an individual title containing the task and tier, for example `T4: api tests [SWE-2.1 High]`. Use `--layout tabs` only when grid splitting is impossible or the user explicitly wants separate tabs.
+
+## 4. Why `--deps` Does Not Gate on Review Quality
+
+Orca `--deps` tracks task completion/order only. It does not know whether review passed, whether findings were fixed, or whether commits were integrated into the downstream base. Therefore:
+
+1. Do not start downstream implementation merely because a parallel upstream dispatch settled.
+2. Wait for the upstream worker, run its independent review, complete any fix loop, and integrate/cherry-pick the accepted commits.
+3. Only then create or unblock the downstream task in a fresh worker whose brief includes the final interface decisions.
+
+## 5. While the Wave Runs
+
+After `launch-wave` returns success or partial receipts, end your turn. Do not poll panes. Orca wakes Hermes for worker mail and completion. For partial launch failure, keep the complete JSON receipt, release only failed/orphaned launches as needed, and decide whether the successful tasks remain independent.
+
+## 6. Integrate Completed Work
+
+For each settled task:
+
+1. Verify the report and tests.
+2. Build the task review package with `review_package.py` and dispatch the routed reviewer.
+3. Complete required fix rounds before integration.
+4. Merge or cherry-pick accepted commits back into the epic branch in dependency order. Prefer small, review-clean commits; keep each task's authorship and verification evidence intact.
+
+Conflict handling:
+
+- If the overlap was predicted, the wave was invalid: record the planning error in the ledger and serialize the affected tasks.
+- If a real merge conflict occurs, resolve it in the integration worktree or dispatch a fresh scoped worker with both conflicting intents and exact ownership boundaries.
+- Never resolve conflicts by discarding user, pre-existing, or unmerged work.
+- Re-run affected verification after integration; a clean task diff can still break when combined.
+
+## 7. Release and Cleanup
+
+After all dispatches in the wave are finished and needed terminals are no longer useful for inspection, release the whole wave once:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py release-wave --close-tab --manifest <plan-workspace>/wave<K>-manifest.json --json
+```
+
+`release-wave --close-tab` releases all dispatches and closes the shared grid tab once through the anchor handle. Then remove only the child worktrees created for the wave after their accepted commits are integrated or deliberately parked:
+
+```bash
+orca worktree rm --force <child-worktree-selector>
+```
+
+Use `--force` only after confirming the child worktree contains no unintegrated or user/pre-existing changes. Record any parked unmerged commits in `<plan-workspace>/progress.md` before removal.

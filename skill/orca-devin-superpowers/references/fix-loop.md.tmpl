@@ -1,0 +1,82 @@
+# Bounded Fix Loop
+
+Load this reference before any fix round, before acting on `⚠️ Cannot verify from diff`, or before converting a worker `BLOCKED`/`NEEDS_CONTEXT` result into another dispatch. The loop is bounded at five rounds and is evidence-scoped: fix only cited findings, add covering regression tests, and re-review only the fix diff.
+
+## Gate 1: Plan-Mandated Ruling Before Fixing
+
+Stop ping-pong immediately when a review finding conflicts with the approved plan or spec:
+
+1. Check the finding against the approved spec/plan and prior ledger rulings, not against personal preference.
+2. If the behavior is plan-mandated, do not dispatch a fix. Record `Ruling: <finding rejected as plan-mandated> — <spec/plan authority> — <cost if wrong>` in `<plan-workspace>/progress.md` and mark the review item adjudicated.
+3. If the plan is ambiguous, ask the user or resolve only the narrow ambiguity from approved spec context. Never let implementer and reviewer workers repeatedly relitigate spec meaning.
+4. Never silently discard a finding, even when rejecting it.
+
+## Gate 2: Resolve `⚠️ Cannot verify from diff`
+
+Treat `⚠️ Cannot verify from diff` as a controller-resolution item, not automatic rework:
+
+- If the reviewer lacked a pinned interface or test fact, supply that exact context in the next review/fix spec.
+- If the report or package omitted evidence, regenerate the artifact with `review_package.py` or ask for the narrow missing evidence.
+- If the question is a spec-meaning question, make a ledger ruling first.
+- If none of these apply, classify it as an observation and record why no code change is required.
+
+## Deferred Minor Ledger
+
+A `Minor (Nice to Have)` item may be deferred when it does not affect task acceptance. Record it exactly once in `<plan-workspace>/progress.md`:
+
+```text
+Task <N>: minor (deferred): <one-liner>
+```
+
+Carry all deferred minors into final review. Do not defer Critical or Important findings.
+
+## Rounds 1-3: Findings-Scoped Fix Plus Scoped Re-Review
+
+For each round `<R>`:
+
+1. Record `FIX_BASE` with `git rev-parse HEAD` in the affected worktree before any edits.
+2. Write `<plan-workspace>/task-<N>-fix<R>.md` containing the unresolved Critical/Important findings verbatim, the controlling ledger rulings, exact file scope, and the covering regression-test requirement.
+3. Generate a fix spec with `orca-swe-fix.md`:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/write_worker_spec.py --contract {{DEVIN_WORKER_DIR}}/contracts/orca-swe-fix.md --body <plan-workspace>/task-<N>-fix<R>.md --out <plan-workspace>/task-<N>-fix<R>-spec.md --validate --require-path <plan-workspace>/task-<N>-fix<R>.md
+```
+
+4. Launch a **fresh** Devin TUI worker in the same task workspace/worktree at `swe-2-1-high` (use `swe-2-1-xhigh` only for subtle concurrency/state or multi-file defects). Do not reuse an idle Devin dispatch with `send --to dispatch:<id>`; follow-ups can stall in `stage: awaiting_agent` and bloat context.
+5. The fixer must address only cited `path:line` findings, add one regression test per finding where feasible, run covering tests only, append evidence to the existing `task-<N>-report.md`, and return the standard envelope.
+6. After the fixer settles, build a package strictly over the fix diff:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <worktree> --base <FIX_BASE> --head HEAD --out <plan-workspace>/task-<N>-fix<R>-review-pkg.md
+```
+
+7. Dispatch one fresh read-only `orca-swe-reverify.md` worker at `swe-2-1-high`. Its verdict is scoped to `FIX_BASE..HEAD`: `ADDRESSED | NOT ADDRESSED`, new breakage in the fix diff, and out-of-scope observations.
+
+## Failure-Mode Routing Inside the Loop
+
+- `DONE_WITH_CONCERNS`: decide whether the concern is correctness-impacting. If yes, treat it as a finding; if no, record it as an observation.
+- `NEEDS_CONTEXT`: provide the missing file, signature, test fact, or ruling and redispatch at the same tier.
+- `BLOCKED` from missing context: same tier plus exact context.
+- `BLOCKED` from reasoning limit: bump tier immediately rather than repeating the same prompt.
+- `BLOCKED` because scope is too large: split the findings by ownership and run separate bounded fix rounds.
+- `BLOCKED` because the plan is wrong: correct the plan and ledger before any further implementation.
+
+## Rounds 4-5: Max-Tier Escalation
+
+If rounds 1-3 do not converge:
+
+1. Write a concise escalation brief that includes the original findings, all failed fix attempts, test outputs by path, and prior rulings.
+2. Generate the spec with `orca-swe-max.md` and launch a fresh `swe-2-1-max` implementer.
+3. Keep the same `FIX_BASE..HEAD` + `orca-swe-reverify.md` evidence loop after the max-tier fixer settles.
+4. Round 5 is the final implementation attempt. Do not start Round 6.
+
+## Round-5 Circuit Breaker
+
+After Round 5, stop looping and adjudicate every remaining item explicitly:
+
+- `fixed` — evidence and re-review support it.
+- `rejected` — plan-mandated or not a defect, with a ledger ruling.
+- `deferred` — minor only, using the exact deferred-minor ledger line.
+- `parked` — important but not safely fixable in this branch, with a concrete follow-up.
+
+Never pre-judge the result early in the loop, and never discard any reviewer finding silently. Finish with a ledger entry naming the remaining risk and, when user-visible behavior or branch readiness is affected, stop for the user rather than hiding the failure behind a clean-looking summary.

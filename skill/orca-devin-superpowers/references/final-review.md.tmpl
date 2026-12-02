@@ -1,0 +1,77 @@
+# Final Whole-Branch Review
+
+Load this reference after every planned task has settled, task-level reviews are complete, and the ledger is current, but before merge, PR, branch cleanup, or `superpowers:finishing-a-development-branch`.
+
+## 1. Freeze Scope and Inputs
+
+1. Confirm each task has a ledger completion line, parked item, or explicit failure disposition.
+2. Collect every deferred line of the form `Task <N>: minor (deferred): <one-liner>` and every parked item.
+3. Record the branch head and compute the merge base without changing git state, for example `git merge-base HEAD <base-branch>`; use the resulting commit as `MERGE_BASE`.
+4. Generate one whole-branch package without opening the diff in Hermes:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <repo-or-worktree> --base <MERGE_BASE> --head HEAD --out <plan-workspace>/final-review-pkg.md
+```
+
+## 2. Dispatch the Final Reviewer
+
+Write `<plan-workspace>/final-review-body.md` with:
+
+- the approved spec and plan paths;
+- the final review package path;
+- all deferred-minor and parked ledger lines verbatim;
+- the branch/merge-base commits;
+- explicit instructions that the spec is a vision document and implementation completeness is judged against approved intent, tests, and integration risk.
+
+Generate the final spec with the read-only final-review contract:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/write_worker_spec.py --contract {{DEVIN_WORKER_DIR}}/contracts/orca-swe-final-review.md --body <plan-workspace>/final-review-body.md --out <plan-workspace>/final-review-spec.md --validate --require-path <plan-workspace>/final-review-pkg.md
+```
+
+Dispatch one fresh read-only Devin TUI worker at `swe-2-1-max`. The reviewer must start with `### Strengths`, include `### Issues`, `### Declined to Judge`, `### Assessment`, and end with `**Ready to merge?** Yes | No | With fixes`.
+
+## 3. Triage Without Pre-Judging
+
+Hermes triages only after the reviewer returns:
+
+- `Critical (Must Fix)` and `Important (Should Fix)` require a ruling: fix, reject as plan-mandated, or park with cost.
+- `Minor (Nice to Have)` may be deferred only through the existing ledger format.
+- `### Declined to Judge` items need either the exact missing context supplied to a scoped reviewer or a ledger explanation of why they cannot be adjudicated.
+- Never silently discard a finding. Never convert a correctness issue into a minor because it is inconvenient.
+
+## 4. ONE Consolidated Fix Wave
+
+If fixes are required, use ONE consolidated fix wave and never per-finding fixers. Create exactly one consolidated findings file covering all related final-review findings, with disjoint scope inside that brief if multiple files are involved.
+
+1. Record `FIX_BASE` before edits.
+2. Dispatch one fresh fix implementer (normally `orca-swe-fix.md` at `swe-2-1-high`; use `orca-swe-max.md` only when the failure is reasoning-blocked or already escalated) with all findings and controlling rulings.
+3. The implementer adds focused regression coverage and runs the verification needed for the touched behavior.
+4. Generate exactly one scoped fix package:
+
+```bash
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <repo-or-worktree> --base <FIX_BASE> --head HEAD --out <plan-workspace>/final-fix-review-pkg.md
+```
+
+5. Dispatch exactly one scoped `orca-swe-reverify.md` worker at `swe-2-1-high` over `FIX_BASE..HEAD`.
+
+If re-review finds that the consolidated fix failed or introduced breakage, escalate through the bounded fix loop instead of starting parallel per-finding fixers.
+
+## 5. Finish Report and Branch Handoff
+
+Before deleting `<plan-workspace>` or invoking `superpowers:finishing-a-development-branch`, write the final roundup and include an exhaustive `"Rulings I made"` section. Cover every judgment call, rejected finding, deferred minor, parked item, and unresolved risk; include ledger line references where available.
+
+Use this compact user-facing shape:
+
+```text
+Status: DONE | DONE_WITH_CONCERNS | BLOCKED
+Tasks:
+- Task 1 (<tier>): <DONE/parked>, <commits>, <review verdict>
+Verification: <exact command -> real result>
+Rulings I made:
+- <every ruling, rejection, deferral, and parked item>
+Concerns: <open risks or None>
+Next action: <merge/PR/keep/discard choice or single concrete blocker>
+```
+
+Only after that report is complete, remove transient plan artifacts according to the branch-finish flow and invoke `superpowers:finishing-a-development-branch` (or present the same merge/PR/keep/discard choices directly when outside a Superpowers branch workflow).

@@ -1,0 +1,116 @@
+"""Structural tests for the progressive-disclosure Orca Devin skill templates."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SKILL_DIR = REPO_ROOT / "skill" / "orca-devin-superpowers"
+SKILL_TEMPLATE = SKILL_DIR / "SKILL.md.tmpl"
+REFERENCES_DIR = SKILL_DIR / "references"
+
+ALLOWED_PLACEHOLDERS = {
+    "{{DEVIN_WORKER_DIR}}",
+    "{{PYTHON_CMD}}",
+    "{{HERMES_SCRATCH_EXAMPLE}}",
+}
+
+CONTRACT_NAMES = (
+    "orca-swe-medium.md",
+    "orca-swe-high.md",
+    "orca-swe-xhigh.md",
+    "orca-swe-max.md",
+    "orca-swe-fix.md",
+    "orca-swe-review.md",
+    "orca-swe-reverify.md",
+    "orca-swe-final-review.md",
+    "orca-swe-plan-audit.md",
+)
+
+REFERENCE_NAMES = (
+    "preflight.md",
+    "fix-loop.md",
+    "final-review.md",
+    "parallel-waves.md",
+)
+
+
+class TestSkillTemplates(unittest.TestCase):
+    def skill_text(self) -> str:
+        return SKILL_TEMPLATE.read_text(encoding="utf-8")
+
+    def reference_text(self, name: str) -> str:
+        return (REFERENCES_DIR / f"{name}.tmpl").read_text(encoding="utf-8")
+
+    def assert_only_allowed_placeholders(self, text: str, path: Path) -> None:
+        placeholders = set(re.findall(r"\{\{[A-Z0-9_]+\}\}", text))
+        self.assertLessEqual(
+            placeholders,
+            ALLOWED_PLACEHOLDERS,
+            f"{path} contains unsupported placeholders: {sorted(placeholders - ALLOWED_PLACEHOLDERS)}",
+        )
+
+    def assert_no_forbidden_values(self, text: str, path: Path) -> None:
+        self.assertIsNone(re.search(r"(?:C:/Users/|/Users/)[A-Za-z0-9_.-]+", text), path)
+        self.assertIsNone(re.search(r"org-[0-9a-f]{20,}", text), path)
+
+    def test_skill_template_exists_and_is_within_size_budget(self) -> None:
+        self.assertTrue(SKILL_TEMPLATE.is_file())
+        self.assertLessEqual(SKILL_TEMPLATE.stat().st_size, 12000)
+
+    def test_skill_template_preserves_required_frontmatter(self) -> None:
+        text = self.skill_text()
+        for marker in (
+            "name: orca-devin-superpowers",
+            "description:",
+            "version: 2.0.0",
+            "hermes:",
+            "tags:",
+        ):
+            self.assertIn(marker, text)
+
+    def test_skill_template_references_helpers_contracts_and_references(self) -> None:
+        text = self.skill_text()
+        for marker in (
+            "write_worker_spec.py",
+            "review_package.py",
+            "hod_orchestrate.py",
+            *CONTRACT_NAMES,
+            *(f"references/{name}" for name in REFERENCE_NAMES),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, text)
+
+    def test_skill_template_has_no_duplicate_instructions_section(self) -> None:
+        self.assertNotIn("## Instructions", self.skill_text())
+
+    def test_skill_template_has_only_supported_placeholders_and_no_forbidden_values(self) -> None:
+        text = self.skill_text()
+        self.assert_only_allowed_placeholders(text, SKILL_TEMPLATE)
+        self.assert_no_forbidden_values(text, SKILL_TEMPLATE)
+
+    def test_reference_templates_exist_and_are_non_empty(self) -> None:
+        for name in REFERENCE_NAMES:
+            path = REFERENCES_DIR / f"{name}.tmpl"
+            with self.subTest(reference=path.name):
+                self.assertTrue(path.is_file())
+                self.assertGreater(len(path.read_text(encoding="utf-8").strip()), 0)
+
+    def test_reference_templates_have_only_supported_placeholders_and_no_forbidden_values(self) -> None:
+        for name in REFERENCE_NAMES:
+            path = REFERENCES_DIR / f"{name}.tmpl"
+            with self.subTest(reference=path.name):
+                text = self.reference_text(name)
+                self.assert_only_allowed_placeholders(text, path)
+                self.assert_no_forbidden_values(text, path)
+
+    def test_parallel_waves_documents_grid_launch_and_wave_release(self) -> None:
+        text = self.reference_text("parallel-waves.md")
+        self.assertIn("--layout grid", text)
+        self.assertIn("release-wave --close-tab", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
