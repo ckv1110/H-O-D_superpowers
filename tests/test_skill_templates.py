@@ -45,7 +45,7 @@ class TestSkillTemplates(unittest.TestCase):
         return (REFERENCES_DIR / f"{name}.tmpl").read_text(encoding="utf-8")
 
     def assert_only_allowed_placeholders(self, text: str, path: Path) -> None:
-        placeholders = set(re.findall(r"\{\{[A-Z0-9_]+\}\}", text))
+        placeholders = set(re.findall(r"\{\{[^{}]+\}\}", text))
         self.assertLessEqual(
             placeholders,
             ALLOWED_PLACEHOLDERS,
@@ -58,7 +58,10 @@ class TestSkillTemplates(unittest.TestCase):
 
     def test_skill_template_exists_and_is_within_size_budget(self) -> None:
         self.assertTrue(SKILL_TEMPLATE.is_file())
-        self.assertLessEqual(SKILL_TEMPLATE.stat().st_size, 12000)
+        raw = SKILL_TEMPLATE.read_bytes()
+        normalized_lf = raw.replace(b"\r\n", b"\n")
+        self.assertLessEqual(len(normalized_lf), 11200)
+        self.assertLess(len(normalized_lf) + normalized_lf.count(b"\n"), 12000)
 
     def test_skill_template_preserves_required_frontmatter(self) -> None:
         text = self.skill_text()
@@ -105,6 +108,16 @@ class TestSkillTemplates(unittest.TestCase):
                 text = self.reference_text(name)
                 self.assert_only_allowed_placeholders(text, path)
                 self.assert_no_forbidden_values(text, path)
+
+    def test_placeholder_scanner_catches_lowercase_tokens(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.assert_only_allowed_placeholders("Use {{python_cmd}} here", Path("sample.md.tmpl"))
+
+    def test_preflight_audit_returns_output_in_worker_done_body(self) -> None:
+        text = self.reference_text("preflight.md")
+        self.assertNotIn("or a report file", text)
+        self.assertIn("returns its full output in `worker_done --body`", text)
+        self.assertIn("<plan-workspace>/preflight-audit.md", text)
 
     def test_parallel_waves_documents_grid_launch_and_wave_release(self) -> None:
         text = self.reference_text("parallel-waves.md")

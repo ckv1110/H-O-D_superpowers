@@ -12,55 +12,55 @@ metadata:
 
 # Orca + Devin TUI + Superpowers Pipeline
 
-Use this as the Orca drop-in for `superpowers:subagent-driven-development`. Hermes is the paid-context planner, orchestrator, spec referee, and ledger keeper; Orca Devin TUI workers are the free implementation/review currency.
+Orca drop-in for `superpowers:subagent-driven-development`: Hermes plans, orchestrates, referees specs, and keeps the ledger in paid context; Devin TUI workers are free implementation/review currency.
 
 ## Non-Negotiable Rules
 
-1. **Never use `delegate_task`; always launch Devin workers as TUI terminals with explicit `--model`.** Use `orca terminal create --command "devin --config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> --permission-mode dangerous"` (or `config.reviewer.json` for review), then `orca terminal wait --for tui-idle`, then `orca orchestration worker-start --task <id> --terminal <handle>`. `worker-start --agent devin` cannot pin `medium`/`high`/`xhigh`/`max`; omit `--worktree` when passing `--terminal`.
-2. **Use Orca-managed worktrees in git repos and protect pre-existing or unmerged work.** Create child worktrees with `orca worktree create --name t<N>-<slug> --json`, never raw `git worktree add`; serialize work depending on gitignored envs, untracked helpers, non-git paths, or shared host files. Use explicit selectors (`path:<absolute-path>`, `name:<displayName>`, `folder:<id>`, or `identity:<key>`). Never overwrite, revert, or commit over user/pre-existing unmerged changes.
-3. **Pass specs with `--spec-file` and keep artifacts on disk.** Write files with `write_file`, not shell heredocs. Hand workers briefs, reports, review packages, and manifests as paths so code and diffs stay out of paid Hermes context.
+1. **Never use `delegate_task`; launch Devin workers as TUI terminals with explicit `--model`.** Use `orca terminal create --command "devin --config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> --permission-mode dangerous"` (or `config.reviewer.json`), then `orca terminal wait --for tui-idle`, then `orca orchestration worker-start --task <id> --terminal <handle>`. `worker-start --agent devin` cannot pin `medium`/`high`/`xhigh`/`max`; omit `--worktree` with `--terminal`.
+2. **Use Orca-managed worktrees in git repos and protect pre-existing/unmerged work.** Create child worktrees with `orca worktree create --name t<N>-<slug> --json`, never raw `git worktree add`; serialize work touching gitignored envs, untracked helpers, non-git paths, or shared host files. Use explicit `path:`, `name:`, `folder:`, or `identity:` selectors. Never overwrite, revert, or commit over user/pre-existing unmerged changes.
+3. **Pass specs with `--spec-file` and keep artifacts on disk.** Write files with `write_file`, not heredocs. Hand workers briefs, reports, review packages, and manifests as paths, keeping code/diffs out of paid Hermes context.
 4. **Never poll workers.** After dispatch, end your turn and wait for Orca wakeups; on wake, run only the `check` command Orca supplied.
-5. **Pin `--environment local`, preserve `ORCA_TERMINAL_HANDLE`, and never run `orca` inside `execute_code`.** Invoke Orca through the terminal tool (or equivalent shell), because stripped subprocess environments break caller identity and make `reply`/`send` fail with `selector_ambiguous`.
-6. **Start a fresh Hermes chat per epic and persist state.** Save specs and plans under `docs/superpowers/` and keep the SDD ledger at `<plan-workspace>/progress.md`; use a native scratch path such as `{{HERMES_SCRATCH_EXAMPLE}}` for non-git workspaces (never bare MSYS `/tmp` on Windows).
-7. **Use synchronous worker questions and verify replies.** Workers must call `orca orchestration ask --question "..." --wait --timeout-ms 600000` (resume with `--resume <message_id> --wait`). Hermes answers with `reply`; if an async Devin TUI worker stays idle at `❭`, verify inbox state and inject the ruling with `orca terminal send --text "<message>" --enter`.
+5. **Pin `--environment local`, preserve `ORCA_TERMINAL_HANDLE`, and never run `orca` inside `execute_code`.** Use the terminal tool or equivalent shell; stripped subprocess environments break caller identity and make `reply`/`send` fail with `selector_ambiguous`.
+6. **Start a fresh Hermes chat per epic and persist state.** Save specs/plans under `docs/superpowers/` and the SDD ledger at `<plan-workspace>/progress.md`; use a native scratch path such as `{{HERMES_SCRATCH_EXAMPLE}}` for non-git workspaces (never bare MSYS `/tmp` on Windows).
+7. **Use synchronous worker questions and verify replies.** Workers call `orca orchestration ask --question "..." --wait --timeout-ms 600000` (resume with `--resume <message_id> --wait`). Hermes answers with `reply`; if an async Devin TUI idles at `❭`, verify inbox state and inject the ruling with `orca terminal send --text "<message>" --enter`.
 
 ## Two-Currency Economics and Scope
 
-- **No subagents inside Devin workers.** This is mechanically enforced by top-level `"subagents_enabled": false` in worker configs. All multi-agent orchestration stays under Hermes through Orca.
-- **No inline code reviews by Hermes.** Except for a 1-2 line non-code tweak, do not pull diffs into paid Hermes context to review them. Batch small same-shape mechanical edits and send a free `swe-2-1-high` reviewer instead.
-- **Small same-shape mechanical batching:** compose ONE brief for repeated identical edits across files (same transformation, same verification) instead of dispatching separate workers. Do not batch distinct design decisions or independent behavioral tasks.
-- **Hermes adjudicates spec meaning; workers judge code evidence.** Record every judgment call in the ledger as `Ruling: <what> — <why> — <cost if wrong>`.
+- **No subagents inside Devin workers.** Worker configs enforce `"subagents_enabled": false`; all multi-agent orchestration stays under Hermes through Orca.
+- **No inline code reviews by Hermes.** Except a 1-2 line non-code tweak, do not pull diffs into paid context. Batch small same-shape mechanical edits and use a free `swe-2-1-high` reviewer.
+- **Small same-shape mechanical batching:** use ONE brief for repeated identical edits (same transformation and verification); never batch distinct design decisions or independent behavior.
+- **Hermes adjudicates spec meaning; workers judge code evidence.** Ledger every judgment call: `Ruling: <what> — <why> — <cost if wrong>`.
 
 ## Tier and Contract Routing
 
 | Work | Contract | Model | Use |
 |---|---|---|---|
-| Mechanical | `orca-swe-medium.md` | `swe-2-1-medium` | Mechanical / small same-shape batched edits, renames, config or docs transcription |
-| Routine | `orca-swe-high.md` | `swe-2-1-high` | Routine single-task features, tests, straightforward bugfixes; default implementation tier |
-| Complex | `orca-swe-xhigh.md` | `swe-2-1-xhigh` | Complex multi-file refactors, concurrency/state invariants, subtle bugs |
+| Mechanical | `orca-swe-medium.md` | `swe-2-1-medium` | Same-shape edits, renames, config/docs transcription |
+| Routine | `orca-swe-high.md` | `swe-2-1-high` | Single-task features/tests/bugfixes; default implementation |
+| Complex | `orca-swe-xhigh.md` | `swe-2-1-xhigh` | Multi-file refactors, state invariants, subtle bugs |
 | Escalation | `orca-swe-max.md` | `swe-2-1-max` | Round 4-5 escalations or reasoning-blocked work |
-| Fix rounds 1-3 | `orca-swe-fix.md` | `swe-2-1-high` (`swe-2-1-xhigh` for subtle/concurrent defects) | Findings-scoped fixes with covering regression tests only |
-| Initial review | `orca-swe-review.md` | `swe-2-1-high` for mechanical/small diffs; `swe-2-1-xhigh` for standard/complex diffs | Adversarial task review, read-only |
+| Fix rounds 1-3 | `orca-swe-fix.md` | `swe-2-1-high` (`swe-2-1-xhigh` for subtle/concurrent defects) | Findings-scoped fixes plus regression tests |
+| Initial review | `orca-swe-review.md` | `swe-2-1-high` for mechanical/small diffs; `swe-2-1-xhigh` for standard/complex diffs | Read-only adversarial review |
 | Re-review | `orca-swe-reverify.md` | `swe-2-1-high` | Scoped `FIX_BASE..HEAD` verdicts after fix rounds |
 | Final review | `orca-swe-final-review.md` | `swe-2-1-max` | Whole-branch `MERGE_BASE..HEAD` final review |
-| Plan audit | `orca-swe-plan-audit.md` | `swe-2-1-xhigh` | Read-only preflight plan/DAG audit and brief signature extraction for >=3-task or multi-file plans |
+| Plan audit | `orca-swe-plan-audit.md` | `swe-2-1-xhigh` | Read-only plan/DAG audit and brief signatures |
 
-Failure-mode-aware routing: `DONE_WITH_CONCERNS` -> triage correctness impact vs observation. `NEEDS_CONTEXT` -> supply context and retry same tier. `BLOCKED` -> missing context: same tier plus context; reasoning limit: bump tier immediately; too large: split; plan wrong: rule and ledger correction before redispatch.
+Failure-mode routing: `DONE_WITH_CONCERNS` -> triage correctness impact. `NEEDS_CONTEXT` -> add context and retry the same tier. `BLOCKED` -> missing context: same tier plus context; reasoning limit: bump tier; too large: split; plan wrong: rule and correct the ledger before redispatch.
 
 ## Progressive Disclosure: Load References On Demand
 
-Load each reference only when its trigger occurs:
+Load a reference only when triggered:
 
 | Trigger | Load |
 |---|---|
-| Before Task 1 on >=3-task / multi-file plans | `skill_view(name="orca-devin-superpowers", file_path="references/preflight.md")` |
-| Before any fix round, `⚠️ Cannot verify from diff`, or `BLOCKED` escalation | `skill_view(name="orca-devin-superpowers", file_path="references/fix-loop.md")` |
+| Before Task 1 on >=3-task/multi-file plans | `skill_view(name="orca-devin-superpowers", file_path="references/preflight.md")` |
+| Before fix rounds, `⚠️ Cannot verify from diff`, or `BLOCKED` escalation | `skill_view(name="orca-devin-superpowers", file_path="references/fix-loop.md")` |
 | After all tasks complete, before branch finish | `skill_view(name="orca-devin-superpowers", file_path="references/final-review.md")` |
-| When fanning out 2-4 independent tasks in a grid tab | `skill_view(name="orca-devin-superpowers", file_path="references/parallel-waves.md")` |
+| Before fanning out 2-4 independent tasks in a grid tab | `skill_view(name="orca-devin-superpowers", file_path="references/parallel-waves.md")` |
 
 ## Worker Spec Template
 
-Write the task body to `<plan-workspace>/spec-t<N>-body.md`; the contract supplies operational rules, so the body contains only:
+Write the body to `<plan-workspace>/spec-t<N>-body.md`; the contract supplies operational rules, so include only:
 
 ```markdown
 ## Objective
@@ -78,19 +78,19 @@ Write the task body to `<plan-workspace>/spec-t<N>-body.md`; the contract suppli
 - <exact test/build/lint commands and pass/fail meaning>
 ```
 
-Generate and validate the final spec, requiring worker-read paths:
+Generate and validate the spec, requiring worker-read paths:
 
 ```bash
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/write_worker_spec.py --contract {{DEVIN_WORKER_DIR}}/contracts/orca-swe-high.md --body <plan-workspace>/spec-t<N>-body.md --out <plan-workspace>/spec-t<N>.md --validate --require-path <plan-workspace>/task-<N>-brief.md
 ```
 
-Build review packages without opening diffs in Hermes:
+Build review packages without opening diffs:
 
 ```bash
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <repo> --base <BASE> --head HEAD --out <plan-workspace>/task-<N>-review-pkg.md
 ```
 
-Use orchestration helper commands rather than hand-rolled plumbing:
+Use helper commands instead of hand-rolled plumbing:
 
 ```bash
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch --worktree <selector> --title <title> --config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> --task <task_id> --json
@@ -101,15 +101,15 @@ Use orchestration helper commands rather than hand-rolled plumbing:
 
 ## Core Execution Loop
 
-1. Create `<plan-workspace>` and initialize `progress.md` with `# SDD ledger — plan: <plan file path>`. For >=3-task or multi-file plans, load `references/preflight.md` before Task 1.
-2. For each task, record `BASE` (`git rev-parse HEAD` in git), write the brief and body, generate the spec with `write_worker_spec.py`, dispatch one fresh Devin TUI worker at the routed tier, and end your turn.
-3. On `DONE`/`DONE_WITH_CONCERNS`, generate `task-<N>-review-pkg.md` with `review_package.py` and dispatch the correct fresh read-only reviewer. Never pre-judge findings. Mechanical batches use a free `swe-2-1-high` reviewer unless the change is a 1-2 line non-code tweak.
-4. Load `references/fix-loop.md` before fixing any Critical/Important finding, `⚠️ Cannot verify from diff`, or worker escalation. Load `references/parallel-waves.md` before fan-out. Load `references/final-review.md` after every task settles.
-5. Release finished workers with both `orca orchestration worker-release --dispatch <id> --json` and `orca terminal close --terminal <handle> --json`; for helper-managed launches prefer `hod_orchestrate.py release` or `release-wave --close-tab`.
+1. Create `<plan-workspace>` and initialize `progress.md` with `# SDD ledger — plan: <plan file path>`; for >=3-task/multi-file plans, load `references/preflight.md` before Task 1.
+2. For each task, record `BASE` (`git rev-parse HEAD` in git), write brief/body, generate the spec with `write_worker_spec.py`, dispatch one fresh Devin TUI worker at the routed tier, and end your turn.
+3. On `DONE`/`DONE_WITH_CONCERNS`, generate `task-<N>-review-pkg.md` with `review_package.py` and dispatch the correct fresh read-only reviewer; never pre-judge findings. Mechanical batches use a free `swe-2-1-high` reviewer unless a 1-2 line non-code tweak.
+4. Load `references/fix-loop.md` before fixing Critical/Important findings, `⚠️ Cannot verify from diff`, or escalations. Load `references/parallel-waves.md` before fan-out. Load `references/final-review.md` after every task settles.
+5. Release finished workers with `orca orchestration worker-release --dispatch <id> --json` and `orca terminal close --terminal <handle> --json`; for helper launches prefer `hod_orchestrate.py release` or `release-wave --close-tab`.
 
 ## Dispatch Recipe
 
-Label every task and tab with its tier, for example `T<N>: <short title> [SWE-2.1 High]` or `Review T<N>: <short title> [SWE-2.1 High]`.
+Label every task/tab with its tier, e.g. `T<N>: <short title> [SWE-2.1 High]` or `Review T<N>: <short title> [SWE-2.1 High]`.
 
 ```bash
 ORCA="${ORCA_CLI_COMMAND:-orca}"
@@ -120,13 +120,13 @@ ORCA="${ORCA_CLI_COMMAND:-orca}"
 "$ORCA" orchestration worker-start --environment local --task <task_id> --terminal <handle> --json
 ```
 
-If wait reports `agent-trust-workspace`, inspect the screen, confirm trust only for the intended repo with `terminal send --enter`, then wait again. Reviewers use `config.reviewer.json`; denied `edit` keeps review read-only, so they return evidence in `worker_done --body`.
+If wait reports `agent-trust-workspace`, inspect the screen and confirm trust only for the intended repo with `terminal send --enter`, then wait again. Reviewers use `config.reviewer.json`; denied `edit` keeps reviews read-only, so evidence returns in `worker_done --body`.
 
 ## Concise Superpowers Reporting Format
 
 ### 1. Hermes narration and ledger
 
-Narrate at most one short line between dispatches. Stop only for destructive/irreversible action, security-sensitive action, external side effects, or a broken plan where every path is a guess. Ledger completion: `Task <N>: complete (commits <base7>..<head7>, review clean)` or `<K> parked`.
+Narrate at most one short line between dispatches. Stop only for destructive/irreversible, security-sensitive, or externally visible actions, or a broken plan where every path is a guess. Ledger completion: `Task <N>: complete (commits <base7>..<head7>, review clean)` or `<K> parked`.
 
 ### 2. Implementer `worker_done --body` (<15 lines)
 
@@ -141,7 +141,7 @@ Report: <report file path or None>
 
 ### 3. Reviewer `worker_done --body`
 
-Start directly with `### Spec Compliance` (`✅ Spec compliant` or `❌ Issues found` with `path:line`, plus optional `⚠️ Cannot verify from diff`), then `### Strengths`, `### Issues` (`Critical (Must Fix)` / `Important (Should Fix)` / `Minor (Nice to Have)`), and `### Assessment` (`**Task quality:** Approved | Needs fixes`).
+Start with `### Spec Compliance` (`✅ Spec compliant` or `❌ Issues found` with `path:line`, optional `⚠️ Cannot verify from diff`), then `### Strengths`, `### Issues` (`Critical (Must Fix)` / `Important (Should Fix)` / `Minor (Nice to Have)`), and `### Assessment` (`**Task quality:** Approved | Needs fixes`).
 
 ### 4. Hermes final roundup
 

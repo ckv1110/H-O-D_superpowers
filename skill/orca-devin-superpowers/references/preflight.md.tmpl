@@ -23,7 +23,7 @@ Run one read-only `orca-swe-plan-audit.md` worker at `swe-2-1-xhigh` to catch pl
 
 ## Required Audit Output
 
-The audit must return these sections in `worker_done --body` or a report file:
+The audit is read-only and returns its full output in `worker_done --body` rather than a report file. Hermes may archive that output to `<plan-workspace>/preflight-audit.md` afterwards if needed. Required sections:
 
 - `### Conflict Table`
 - `### Plan & Dependency Gaps`
