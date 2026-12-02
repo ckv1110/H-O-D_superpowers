@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "agent": {
+    "model": "swe-2-1-high",
+    "subagent_model": "swe-2-1-high",
+    "preferred_family_models": {
+      "swe-2-1": "swe-2-1-high"
+    }
+  },
+  "shell": {
+    "setup_complete": true
+  },
+  "theme_mode": "dark",
+  "read_config_from": {
+    "cloud": false,
+    "agents_standard": true,
+    "cursor": false,
+    "windsurf": false,
+    "claude": false,
+    "copilot": false,
+    "codex": false,
+    "kiro": false,
+    "opencode": false,
+    "zed": false
+  },
+  "permissions": {
+    "deny": [
+      "edit"
+    ]
+  }
+}

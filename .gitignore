@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local scratch / rendered host configs (never commit personal org_id or paths)
+worker/config.implementer.json
+worker/config.reviewer.json
+*.bak
