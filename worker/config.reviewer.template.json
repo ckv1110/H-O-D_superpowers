@@ -1,8 +1,8 @@
 {
   "version": 1,
+  "subagents_enabled": false,
   "agent": {
     "model": "swe-2-1-high",
-    "subagents_enabled": false,
     "preferred_family_models": {
       "swe-2-1": "swe-2-1-high"
     }

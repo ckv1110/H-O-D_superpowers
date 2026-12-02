@@ -19,13 +19,14 @@ class TestWorkerConfigTemplates(unittest.TestCase):
         config = _load_template("implementer")
         agent = config["agent"]
 
-        self.assertFalse(agent["subagents_enabled"])
+        self.assertIs(config["subagents_enabled"], False)
+        self.assertNotIn("subagents_enabled", agent)
         self.assertNotIn("subagent_model", agent)
         self.assertEqual(agent["model"], "swe-2-1-high")
         self.assertEqual(agent["preferred_family_models"], {"swe-2-1": "swe-2-1-high"})
         self.assertEqual(config["shell"], {"setup_complete": True})
         self.assertEqual(config["theme_mode"], "dark")
-        self.assertFalse(config["read_config_from"]["cloud"])
+        self.assertIs(config["read_config_from"]["cloud"], False)
         self.assertTrue(config["read_config_from"]["agents_standard"])
         for source, enabled in config["read_config_from"].items():
             if source not in {"agents_standard"}:
@@ -38,9 +39,10 @@ class TestWorkerConfigTemplates(unittest.TestCase):
         config = _load_template("reviewer")
         agent = config["agent"]
 
-        self.assertFalse(agent["subagents_enabled"])
+        self.assertIs(config["subagents_enabled"], False)
+        self.assertNotIn("subagents_enabled", agent)
         self.assertNotIn("subagent_model", agent)
-        self.assertFalse(config["read_config_from"]["cloud"])
+        self.assertIs(config["read_config_from"]["cloud"], False)
         self.assertEqual(
             config["permissions"]["deny"],
             [
