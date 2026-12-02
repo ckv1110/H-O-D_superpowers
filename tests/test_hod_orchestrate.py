@@ -1,0 +1,537 @@
+"""Tests for the Orca orchestration wrapper."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+HELPER = REPO_ROOT / "worker" / "hod_orchestrate.py"
+SPEC = importlib.util.spec_from_file_location("hod_orchestrate", HELPER)
+assert SPEC is not None and SPEC.loader is not None
+hod_orchestrate = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hod_orchestrate)
+
+
+def _completed(
+    payload: dict | None = None,
+    returncode: int = 0,
+    stderr: str = "",
+    stdout: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if stdout is None:
+        stdout = json.dumps(payload if payload is not None else {"result": {}})
+    return subprocess.CompletedProcess(["orca"], returncode, stdout=stdout, stderr=stderr)
+
+
+class FakeRunner:
+    def __init__(self, handler) -> None:
+        self.handler = handler
+        self.calls: list[list[str]] = []
+        self.kwargs: list[dict] = []
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        call = list(argv)
+        self.calls.append(call)
+        self.kwargs.append(kwargs)
+        return self.handler(call, len(self.calls) - 1, kwargs)
+
+
+def _is_command(argv: list[str], *parts: str) -> bool:
+    return argv[1 : 1 + len(parts)] == list(parts)
+
+
+def _value_after(argv: list[str], flag: str) -> str:
+    return argv[argv.index(flag) + 1]
+
+
+class TestHodOrchestrate(unittest.TestCase):
+    def test_plan_grid_splits_topologies_for_1_to_4_panes(self) -> None:
+        self.assertEqual(hod_orchestrate.plan_grid_splits(1), [])
+        self.assertEqual(hod_orchestrate.plan_grid_splits(2), [(0, "horizontal")])
+        self.assertEqual(
+            hod_orchestrate.plan_grid_splits(3),
+            [(0, "horizontal"), (1, "vertical")],
+        )
+        self.assertEqual(
+            hod_orchestrate.plan_grid_splits(4),
+            [(0, "horizontal"), (0, "vertical"), (1, "vertical")],
+        )
+        for count in (0, 5):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                hod_orchestrate.plan_grid_splits(count)
+
+    def test_build_devin_command_includes_trust_flag_and_optional_cwd(self) -> None:
+        command = hod_orchestrate.build_devin_command(
+            Path("configs/worker config.implementer.json"),
+            "swe-2-1-xhigh",
+            cwd=Path("C:/worktrees/child one"),
+        )
+
+        self.assertTrue(command.startswith('cd "C:/worktrees/child one" && '))
+        self.assertIn("--config 'configs/worker config.implementer.json'", command)
+        self.assertIn("--model swe-2-1-xhigh", command)
+        self.assertIn("--permission-mode dangerous", command)
+        self.assertTrue(command.endswith("--respect-workspace-trust false"))
+
+        trusted = hod_orchestrate.build_devin_command(
+            Path("configs/worker.json"),
+            "swe-2-1-high",
+            permission_mode="plan",
+            respect_workspace_trust=True,
+        )
+        self.assertIn("--permission-mode plan", trusted)
+        self.assertNotIn("--respect-workspace-trust false", trusted)
+
+    def test_cli_deps_accepts_json_array_or_comma_values(self) -> None:
+        self.assertEqual(hod_orchestrate._parse_deps("task-a, task-b"), ["task-a", "task-b"])
+        self.assertEqual(hod_orchestrate._parse_deps('["task-a", "task-b"]'), ["task-a", "task-b"])
+        with self.assertRaises(ValueError):
+            hod_orchestrate._parse_deps("[not-json")
+
+    def test_launch_dry_run_emits_planned_commands_without_exec(self) -> None:
+        def fail_if_run(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            raise AssertionError("dry-run must not execute subprocesses")
+
+        runner = FakeRunner(fail_if_run)
+        result = hod_orchestrate.launch_worker(
+            worktree="wave-worktree",
+            title="Implement API",
+            config=Path("worker/config.implementer.json"),
+            model="swe-2-1-high",
+            run_id="run-123",
+            spec_file=Path("specs/task.md"),
+            deps=["task-a", "task-b"],
+            dry_run=True,
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertIsNone(result["task_id"])
+        self.assertIsNone(result["terminal_handle"])
+        self.assertIsNone(result["dispatch_id"])
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(len(result["commands"]), 4)
+        self.assertEqual(result["commands"][0][0], "orca-test")
+        self.assertIn("task-create", result["commands"][0])
+        deps_value = result["commands"][0][result["commands"][0].index("--deps") + 1]
+        self.assertEqual(json.loads(deps_value), ["task-a", "task-b"])
+        self.assertIn("terminal", result["commands"][1])
+        self.assertIn("create", result["commands"][1])
+        self.assertIn("wait", result["commands"][2])
+        self.assertIn("worker-start", result["commands"][3])
+
+    def test_launch_happy_path_preserves_orca_env_and_parses_ids(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "orchestration", "task-create"):
+                return _completed({"result": {"task": {"id": "task-123"}}})
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminalHandle": "term-123"}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatch": {"id": "dispatch-123", "stage": "attached"}}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        with mock.patch.dict(
+            os.environ,
+            {"ORCA_TERMINAL_HANDLE": "parent-terminal", "ORCA_CLI_COMMAND": "orca-custom"},
+        ):
+            result = hod_orchestrate.launch_worker(
+                worktree="wave-worktree",
+                title="Implement API",
+                config=Path("worker/config.implementer.json"),
+                model="swe-2-1-high",
+                run_id="run-123",
+                spec_file=Path("specs/task.md"),
+                runner=runner,
+            )
+
+        self.assertTrue(result["ok"], result["error"])
+        self.assertEqual(result["task_id"], "task-123")
+        self.assertEqual(result["terminal_handle"], "term-123")
+        self.assertEqual(result["dispatch_id"], "dispatch-123")
+        self.assertEqual(result["stage"], "attached")
+        self.assertFalse(result["trust_confirmed"])
+        for kwargs in runner.kwargs:
+            self.assertEqual(kwargs["env"]["ORCA_TERMINAL_HANDLE"], "parent-terminal")
+            self.assertEqual(kwargs["env"]["ORCA_CLI_COMMAND"], "orca-custom")
+        worker_start = next(call for call in runner.calls if "worker-start" in call)
+        self.assertNotIn("--worktree", worker_start)
+
+    def test_launch_recovers_from_agent_trust_workspace_when_auto_trust_enabled(self) -> None:
+        wait_calls = 0
+
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            nonlocal wait_calls
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"handle": "term-trust"}})
+            if _is_command(argv, "terminal", "wait"):
+                wait_calls += 1
+                if wait_calls == 1:
+                    return _completed({"result": {"blockedReason": "agent-trust-workspace"}})
+                return _completed({"result": {}})
+            if _is_command(argv, "terminal", "send"):
+                return _completed({"result": {"sent": True}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatchId": "dispatch-trust", "stage": "attached"}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.launch_worker(
+            worktree="wave-worktree",
+            title="Implement API",
+            config=Path("worker/config.implementer.json"),
+            model="swe-2-1-high",
+            task_id="task-trust",
+            auto_trust=True,
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"], result["error"])
+        self.assertTrue(result["trust_confirmed"])
+        self.assertEqual(wait_calls, 2)
+        send_calls = [call for call in runner.calls if "send" in call]
+        self.assertEqual(len(send_calls), 1)
+        self.assertIn("--enter", send_calls[0])
+        self.assertEqual(result["dispatch_id"], "dispatch-trust")
+
+    def test_launch_fails_cleanly_on_wait_timeout_returning_terminal_handle(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminal": {"id": "term-timeout"}}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed(returncode=1, stderr="terminal wait timed out", stdout="not json")
+            raise AssertionError(f"unexpected command after wait failure: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.launch_worker(
+            worktree="wave-worktree",
+            title="Implement API",
+            config=Path("worker/config.implementer.json"),
+            model="swe-2-1-high",
+            task_id="task-timeout",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["task_id"], "task-timeout")
+        self.assertEqual(result["terminal_handle"], "term-timeout")
+        self.assertIsNone(result["dispatch_id"])
+        self.assertIn("timed out", result["error"])
+        self.assertEqual(len(runner.calls), 2)
+        self.assertNotIn("worker-start", [part for call in runner.calls for part in call])
+
+    def test_launch_wave_grid_splits_sets_pane_titles_and_attaches_four_workers(self) -> None:
+        split_count = 0
+
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            nonlocal split_count
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminalHandle": "pane-0"}})
+            if _is_command(argv, "terminal", "split"):
+                split_count += 1
+                return _completed({"result": {"split": {"handle": f"pane-{split_count}"}}})
+            if _is_command(argv, "terminal", "set-pane-title"):
+                return _completed({"result": {"titleSet": True}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                terminal = _value_after(argv, "--terminal")
+                return _completed({"result": {"dispatch": {"id": f"dispatch-{terminal}", "stage": "attached"}}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        manifest = [
+            {
+                "title": f"Worker {index}",
+                "config": "worker/config.implementer.json",
+                "model": "swe-2-1-high",
+                "task_id": f"task-{index}",
+                "cwd": f"child-{index}",
+            }
+            for index in range(4)
+        ]
+
+        result = hod_orchestrate.launch_wave(
+            manifest,
+            layout="grid",
+            parent_worktree="parent-worktree",
+            tab_title="Wave Tab",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["layout"], "grid")
+        self.assertEqual(result["tab_anchor_handle"], "pane-0")
+        self.assertEqual(len(result["results"]), 4)
+        self.assertEqual(len(result["succeeded"]), 4)
+        self.assertEqual(result["failed"], [])
+
+        split_calls = [call for call in runner.calls if _is_command(call, "terminal", "split")]
+        self.assertEqual(len(split_calls), 3)
+        self.assertEqual(
+            [(_value_after(call, "--terminal"), _value_after(call, "--direction")) for call in split_calls],
+            [("pane-0", "horizontal"), ("pane-0", "vertical"), ("pane-1", "vertical")],
+        )
+
+        title_calls = [call for call in runner.calls if _is_command(call, "terminal", "set-pane-title")]
+        self.assertEqual(len(title_calls), 4)
+        self.assertEqual(
+            {(_value_after(call, "--terminal"), _value_after(call, "--title")) for call in title_calls},
+            {(f"pane-{index}", f"Worker {index}") for index in range(4)},
+        )
+
+        start_calls = [call for call in runner.calls if _is_command(call, "orchestration", "worker-start")]
+        self.assertEqual(len(start_calls), 4)
+        self.assertEqual(
+            {_value_after(call, "--terminal") for call in start_calls},
+            {"pane-0", "pane-1", "pane-2", "pane-3"},
+        )
+        for call in start_calls:
+            self.assertNotIn("--worktree", call)
+        self.assertEqual(
+            {receipt["dispatch_id"] for receipt in result["results"]},
+            {"dispatch-pane-0", "dispatch-pane-1", "dispatch-pane-2", "dispatch-pane-3"},
+        )
+
+    def test_launch_wave_tabs_partial_failure_returns_all_receipts_and_exits_1(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "terminal", "create"):
+                title = _value_after(argv, "--title")
+                if title == "bad worker":
+                    return _completed(returncode=1, stderr="terminal create failed", stdout="{}")
+                return _completed({"result": {"terminalHandle": "term-good"}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatch": {"id": "dispatch-good", "stage": "attached"}}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "wave.json"
+            manifest_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "worktree": "wt-good",
+                            "title": "good worker",
+                            "config": "worker/config.implementer.json",
+                            "model": "swe-2-1-high",
+                            "task_id": "task-good",
+                        },
+                        {
+                            "worktree": "wt-bad",
+                            "title": "bad worker",
+                            "config": "worker/config.implementer.json",
+                            "model": "swe-2-1-high",
+                            "task_id": "task-bad",
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(hod_orchestrate.subprocess, "run", runner),
+                contextlib.redirect_stdout(stdout),
+            ):
+                exit_code = hod_orchestrate.main(
+                    ["launch-wave", "--manifest", str(manifest_path), "--layout", "tabs", "--json"]
+                )
+
+        self.assertEqual(exit_code, 1)
+        output = json.loads(stdout.getvalue())
+        self.assertFalse(output["ok"])
+        self.assertEqual(len(output["results"]), 2)
+        self.assertEqual(len(output["succeeded"]), 1)
+        self.assertEqual(len(output["failed"]), 1)
+        good = next(receipt for receipt in output["results"] if receipt["task_id"] == "task-good")
+        bad = next(receipt for receipt in output["results"] if receipt["task_id"] == "task-bad")
+        self.assertTrue(good["ok"])
+        self.assertEqual(good["terminal_handle"], "term-good")
+        self.assertEqual(good["dispatch_id"], "dispatch-good")
+        self.assertFalse(bad["ok"])
+        self.assertIn("terminal create failed", bad["error"])
+
+    def test_run_orca_json_reports_invalid_json_and_oserror(self) -> None:
+        def invalid_json_runner(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(kwargs["env"], {"ORCA_TERMINAL_HANDLE": "parent"})
+            return _completed(returncode=1, stderr="stderr detail", stdout="not json")
+
+        rc, payload, error = hod_orchestrate.run_orca_json(
+            "orca-test",
+            ["terminal", "wait"],
+            env={"ORCA_TERMINAL_HANDLE": "parent"},
+            runner=invalid_json_runner,
+        )
+
+        self.assertEqual(rc, 1)
+        self.assertIsNone(payload)
+        self.assertIn("not json", error)
+        self.assertIn("stderr detail", error)
+
+        def missing_executable(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise OSError("executable missing")
+
+        rc, payload, error = hod_orchestrate.run_orca_json(
+            "orca-test", ["status"], env={}, runner=missing_executable
+        )
+        self.assertEqual((rc, payload), (127, None))
+        self.assertIn("executable missing", error)
+
+    def test_launch_wave_grid_dry_run_emits_full_plan_without_exec(self) -> None:
+        def fail_if_run(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            raise AssertionError("dry-run must not execute subprocesses")
+
+        runner = FakeRunner(fail_if_run)
+        result = hod_orchestrate.launch_wave(
+            [
+                {
+                    "title": "Worker 0",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-0",
+                },
+                {
+                    "title": "Worker 1",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-1",
+                },
+            ],
+            layout="grid",
+            parent_worktree="parent-worktree",
+            dry_run=True,
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(runner.calls, [])
+        self.assertIsNone(result["tab_anchor_handle"])
+        self.assertEqual(len(result["results"]), 2)
+        self.assertEqual(len(result["commands"]), 8)
+        self.assertEqual(len([call for call in result["commands"] if "create" in call]), 1)
+        self.assertEqual(len([call for call in result["commands"] if "split" in call]), 1)
+        self.assertEqual(len([call for call in result["commands"] if "set-pane-title" in call]), 2)
+        self.assertEqual(len([call for call in result["commands"] if "wait" in call]), 2)
+        self.assertEqual(len([call for call in result["commands"] if "worker-start" in call]), 2)
+
+    def test_grid_pane_title_failure_is_nonfatal_warning(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminalHandle": "pane-0"}})
+            if _is_command(argv, "terminal", "set-pane-title"):
+                return _completed(returncode=1, stderr="headless", stdout="{}")
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatchId": "dispatch-0"}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        result = hod_orchestrate.launch_wave(
+            [
+                {
+                    "title": "Worker 0",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-0",
+                }
+            ],
+            layout="grid",
+            parent_worktree="parent-worktree",
+            orca_cmd="orca-test",
+            runner=FakeRunner(handler),
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["results"][0]["dispatch_id"], "dispatch-0")
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("headless", result["warnings"][0])
+
+    def test_release_and_release_wave_close_tab(self) -> None:
+        def release_handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "orchestration", "worker-release"):
+                return _completed({"result": {"released": True}})
+            if _is_command(argv, "terminal", "close"):
+                return _completed({"result": {"closed": True}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(release_handler)
+        single = hod_orchestrate.release_worker(
+            "dispatch-one",
+            terminal_handle="term-one",
+            close_tab=True,
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(single["ok"], single["error"])
+        self.assertEqual(single["dispatch_id"], "dispatch-one")
+        close_calls = [call for call in runner.calls if _is_command(call, "terminal", "close")]
+        self.assertEqual(len(close_calls), 1)
+        self.assertIn("--tab", close_calls[0])
+
+        wave_runner = FakeRunner(release_handler)
+        wave = hod_orchestrate.release_wave(
+            [
+                {"dispatch_id": "dispatch-one", "terminal_handle": "pane-0"},
+                {"dispatch_id": "dispatch-two", "terminal_handle": "pane-1"},
+            ],
+            close_tab=True,
+            tab_anchor_handle="pane-0",
+            orca_cmd="orca-test",
+            runner=wave_runner,
+        )
+
+        self.assertTrue(wave["ok"], wave["error"])
+        self.assertTrue(wave["tab_closed"])
+        release_calls = [call for call in wave_runner.calls if _is_command(call, "orchestration", "worker-release")]
+        close_calls = [call for call in wave_runner.calls if _is_command(call, "terminal", "close")]
+        self.assertEqual(len(release_calls), 2)
+        self.assertEqual(len(close_calls), 1)
+        self.assertEqual(_value_after(close_calls[0], "--terminal"), "pane-0")
+        self.assertIn("--tab", close_calls[0])
+
+        individual_runner = FakeRunner(release_handler)
+        individual = hod_orchestrate.release_wave(
+            [
+                {"dispatch_id": "dispatch-one", "terminal_handle": "pane-0"},
+                {"dispatch_id": "dispatch-two", "terminal_handle": "pane-1"},
+            ],
+            close_tab=False,
+            orca_cmd="orca-test",
+            runner=individual_runner,
+        )
+
+        self.assertTrue(individual["ok"], individual["error"])
+        individual_close_calls = [
+            call for call in individual_runner.calls if _is_command(call, "terminal", "close")
+        ]
+        self.assertEqual(len(individual_close_calls), 2)
+        self.assertEqual(
+            {_value_after(call, "--terminal") for call in individual_close_calls},
+            {"pane-0", "pane-1"},
+        )
+        for call in individual_close_calls:
+            self.assertNotIn("--tab", call)
+
+
+if __name__ == "__main__":
+    unittest.main()
