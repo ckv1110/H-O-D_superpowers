@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,19 +14,87 @@ class ReviewPackageError(Exception):
     pass
 
 
+_GIT_GLOBAL_ARGS = [
+    "--no-pager",
+    "-c",
+    "color.ui=false",
+    "-c",
+    "core.quotePath=false",
+]
+_RESOLVED_GIT_EXECUTABLE: str | None = None
+
+
+def _resolve_git_candidates() -> list[str]:
+    path_value = os.environ.get("PATH", "")
+    if os.name == "nt":
+        extensions = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+        names = [f"git{extension.lower()}" for extension in extensions if extension]
+        names.append("git")
+    else:
+        names = ["git"]
+
+    candidates = []
+    seen = set()
+    for directory in path_value.split(os.pathsep):
+        directory = directory or os.curdir
+        for name in names:
+            candidate = Path(directory) / name
+            try:
+                exists = os.path.lexists(candidate)
+            except PermissionError:
+                exists = True
+            except OSError:
+                exists = False
+            if not exists:
+                continue
+            key = os.path.normcase(os.path.normpath(str(candidate)))
+            if key not in seen:
+                seen.add(key)
+                candidates.append(str(candidate))
+    return candidates or ["git"]
+
+
+def _is_access_denied(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5
+
+
 def _execute_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(
-            ["git", *args],
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError as exc:
-        raise ReviewPackageError(f"unable to execute git: {exc}") from exc
+    global _RESOLVED_GIT_EXECUTABLE
+
+    candidates = []
+    seen = set()
+    if _RESOLVED_GIT_EXECUTABLE is not None:
+        candidates.append(_RESOLVED_GIT_EXECUTABLE)
+        seen.add(os.path.normcase(os.path.normpath(_RESOLVED_GIT_EXECUTABLE)))
+    for candidate in _resolve_git_candidates():
+        key = os.path.normcase(os.path.normpath(candidate))
+        if key not in seen:
+            seen.add(key)
+            candidates.append(candidate)
+
+    last_error = None
+    for executable in candidates:
+        try:
+            proc = subprocess.run(
+                [executable, *_GIT_GLOBAL_ARGS, *args],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError as exc:
+            if not _is_access_denied(exc):
+                raise ReviewPackageError(f"unable to execute git: {exc}") from exc
+            if _RESOLVED_GIT_EXECUTABLE == executable:
+                _RESOLVED_GIT_EXECUTABLE = None
+            last_error = exc
+            continue
+        _RESOLVED_GIT_EXECUTABLE = executable
+        return proc
+
+    raise ReviewPackageError(f"unable to execute git: {last_error}") from last_error
 
 
 def _git_stdout(repo: Path, args: list[str]) -> str:
@@ -51,6 +120,23 @@ def _truncate_utf8(text: str, max_bytes: int, marker: str) -> str:
     return encoded[:max_bytes].decode("utf-8", errors="ignore") + marker
 
 
+def _longest_backtick_run(text: str) -> int:
+    longest = 0
+    current = 0
+    for char in text:
+        if char == "`":
+            current += 1
+            longest = max(longest, current)
+        else:
+            current = 0
+    return longest
+
+
+def _markdown_fence(*contents: str) -> str:
+    longest = max((_longest_backtick_run(content) for content in contents), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def build_git_review_package(
     repo: Path,
     base: str,
@@ -68,15 +154,18 @@ def build_git_review_package(
     base_sha_short = _verify_ref(repo, base, "base")
     head_sha_short = _verify_ref(repo, head, "head")
     range_spec = f"{base}..{head}"
-    commits = _git_stdout(repo, ["log", "--oneline", range_spec]).rstrip("\n")
-    stat = _git_stdout(repo, ["diff", "--stat", range_spec]).rstrip("\n")
-    diff = _git_stdout(repo, ["diff", f"-U{context_lines}", range_spec])
+    commits = _git_stdout(repo, ["log", "--no-color", "--no-ext-diff", "--oneline", range_spec]).rstrip("\n")
+    stat = _git_stdout(repo, ["diff", "--no-color", "--no-ext-diff", "--stat", range_spec]).rstrip("\n")
+    diff = _git_stdout(repo, ["diff", "--no-color", "--no-ext-diff", f"-U{context_lines}", range_spec])
     diff = _truncate_utf8(
         diff,
         max_diff_bytes,
         f"\n... [TRUNCATED after {max_diff_bytes} bytes; inspect individual files for remainder] ...",
     ).rstrip("\n")
 
+    commits_fence = _markdown_fence(commits)
+    stat_fence = _markdown_fence(stat)
+    diff_fence = _markdown_fence(diff)
     lines = [
         "# Review Package",
         "",
@@ -90,19 +179,19 @@ def build_git_review_package(
         [
             "",
             "## Commits",
-            "```text",
+            f"{commits_fence}text",
             commits or "_No commits in range._",
-            "```",
+            commits_fence,
             "",
             "## Diff Stat",
-            "```text",
+            f"{stat_fence}text",
             stat or "_No changes in range._",
-            "```",
+            stat_fence,
             "",
             "## Diff",
-            "```diff",
+            f"{diff_fence}diff",
             diff or "_No changes in range._",
-            "```",
+            diff_fence,
         ]
     )
     return "\n".join(lines) + "\n"
@@ -124,17 +213,28 @@ def build_files_review_package(
 
     output = f"# Review Package\n\n- Mode: files\n- Label: {label}\n- Files: {len(paths)}\n"
     for path in paths:
-        data = path.read_bytes()
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes_per_file + 1)
         if len(data) > max_bytes_per_file:
             content = data[:max_bytes_per_file].decode("utf-8", errors="ignore")
             content += f"\n... [TRUNCATED after {max_bytes_per_file} bytes] ..."
         else:
             content = data.decode("utf-8", errors="replace")
-        output += f"\n## {path.as_posix()}\n```text\n{content}"
+        fence = _markdown_fence(content)
+        output += f"\n## {path.as_posix()}\n{fence}text\n{content}"
         if not content.endswith("\n"):
             output += "\n"
-        output += "```\n"
+        output += f"{fence}\n"
     return output
+
+
+def _print_stdout_line_utf8(text: str) -> None:
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is None:
+        print(text)
+        return
+    buffer.write((text + "\n").encode("utf-8"))
+    buffer.flush()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -183,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    print(str(out_path))
+    _print_stdout_line_utf8(str(out_path))
     return 0
 
 
