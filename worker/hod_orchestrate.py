@@ -29,16 +29,14 @@ def build_devin_command(
     cwd: Path | None = None,
 ) -> str:
     config_posix = Path(config_path).as_posix()
-    config_token = shlex.quote(config_posix) if " " in config_posix else config_posix
     command = (
-        f"devin --config {config_token} --model {shlex.quote(str(model))} "
+        f"devin --config {shlex.quote(config_posix)} --model {shlex.quote(str(model))} "
         f"--permission-mode {shlex.quote(str(permission_mode))}"
     )
     if not respect_workspace_trust:
         command += " --respect-workspace-trust false"
     if cwd is not None:
-        cwd_posix = Path(cwd).as_posix().replace('"', '\\"')
-        command = f'cd "{cwd_posix}" && {command}'
+        command = f"cd {shlex.quote(Path(cwd).as_posix())} && {command}"
     return command
 
 
@@ -488,6 +486,12 @@ def launch_worker(
     )
 
 
+def _validate_deps_list(value: list[Any]) -> list[str]:
+    if any(not isinstance(dep, str) for dep in value):
+        raise ValueError("deps entries must be strings")
+    return list(value)
+
+
 def _deps_from_string(value: str) -> list[str]:
     stripped = value.strip()
     if stripped.startswith("["):
@@ -497,7 +501,7 @@ def _deps_from_string(value: str) -> list[str]:
             raise ValueError(f"deps must be a comma-separated list or JSON array: {exc}") from exc
         if not isinstance(parsed, list):
             raise ValueError("deps JSON value must be an array")
-        return [str(dep) for dep in parsed]
+        return _validate_deps_list(parsed)
     return [part.strip() for part in stripped.split(",") if part.strip()]
 
 
@@ -506,7 +510,9 @@ def _normalize_deps(value: Any) -> list[str] | None:
         return None
     if isinstance(value, str):
         return _deps_from_string(value)
-    return [str(dep) for dep in value]
+    if not isinstance(value, list):
+        raise ValueError("deps must be a comma-separated string or a list of strings")
+    return _validate_deps_list(value)
 
 
 def _normalize_wave_item(item: dict, index: int, require_worktree: bool) -> dict:
@@ -919,6 +925,14 @@ def _release_value(item: dict, *names: str) -> str | None:
     return None
 
 
+def _validate_release_items(items: list[dict]) -> None:
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"release item {index} is not an object")
+        if _release_value(item, "dispatch_id", "dispatchId") is None:
+            raise ValueError(f"release item {index} must include a non-empty string dispatch_id")
+
+
 def release_wave(
     items: list[dict],
     close_tab: bool = False,
@@ -930,33 +944,18 @@ def release_wave(
 ) -> dict:
     if not isinstance(items, list):
         raise ValueError("items must be a list")
+    _validate_release_items(items)
     resolved_orca = resolve_orca_cmd(orca_cmd)
     commands: list[list[str]] = []
     results: list[dict] = []
     errors: list[str] = []
     terminal_handles: list[str] = []
 
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            receipt = _release_receipt(
-                False, None, None, False, None, None,
-                f"release item {index} is not an object", [],
-            )
-            results.append(receipt)
-            errors.append(str(receipt["error"]))
-            continue
-        dispatch_id = _release_value(item, "dispatch_id", "dispatchId", "dispatch")
+    for item in items:
+        dispatch_id = _release_value(item, "dispatch_id", "dispatchId")
         terminal_handle = _release_value(item, "terminal_handle", "terminalHandle", "terminal")
         if terminal_handle:
             terminal_handles.append(terminal_handle)
-        if not dispatch_id:
-            receipt = _release_receipt(
-                False, None, terminal_handle, False, None, None,
-                f"release item {index} is missing dispatch_id", [],
-            )
-            results.append(receipt)
-            errors.append(str(receipt["error"]))
-            continue
         receipt = release_worker(
             dispatch_id,
             terminal_handle=terminal_handle if not close_tab else None,
@@ -974,7 +973,7 @@ def release_wave(
             errors.append(str(receipt["error"]))
 
     tab_closed = False
-    if close_tab:
+    if close_tab and all(result.get("ok") for result in results):
         close_handle = tab_anchor_handle or next((handle for handle in terminal_handles if handle), None)
         if close_handle is None:
             errors.append("close_tab requested but no terminal handle is available")

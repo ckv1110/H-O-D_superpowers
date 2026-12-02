@@ -76,7 +76,7 @@ class TestHodOrchestrate(unittest.TestCase):
             cwd=Path("C:/worktrees/child one"),
         )
 
-        self.assertTrue(command.startswith('cd "C:/worktrees/child one" && '))
+        self.assertTrue(command.startswith("cd 'C:/worktrees/child one' && "))
         self.assertIn("--config 'configs/worker config.implementer.json'", command)
         self.assertIn("--model swe-2-1-xhigh", command)
         self.assertIn("--permission-mode dangerous", command)
@@ -90,6 +90,20 @@ class TestHodOrchestrate(unittest.TestCase):
         )
         self.assertIn("--permission-mode plan", trusted)
         self.assertNotIn("--respect-workspace-trust false", trusted)
+
+    def test_build_devin_command_quotes_shell_metacharacters(self) -> None:
+        command = hod_orchestrate.build_devin_command(
+            Path("configs/worker;$(id)$HOME config.json"),
+            "swe-2-1-high",
+            cwd=Path("C:/worktrees/child;$(id) $HOME"),
+        )
+
+        self.assertEqual(
+            command,
+            "cd 'C:/worktrees/child;$(id) $HOME' && "
+            "devin --config 'configs/worker;$(id)$HOME config.json' "
+            "--model swe-2-1-high --permission-mode dangerous --respect-workspace-trust false",
+        )
 
     def test_cli_deps_accepts_json_array_or_comma_values(self) -> None:
         self.assertEqual(hod_orchestrate._parse_deps("task-a, task-b"), ["task-a", "task-b"])
@@ -369,6 +383,63 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertFalse(bad["ok"])
         self.assertIn("terminal create failed", bad["error"])
 
+    def test_cli_launch_wave_rejects_malformed_deps_with_exit_2(self) -> None:
+        def fail_if_run(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            raise AssertionError("malformed deps must be rejected before executing Orca")
+
+        for deps_value in (123, ["task-a", 123]):
+            with self.subTest(deps_value=deps_value), tempfile.TemporaryDirectory() as tmp:
+                manifest_path = Path(tmp) / "wave.json"
+                manifest_path.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "worktree": "wt-0",
+                                "title": "worker",
+                                "config": "worker/config.implementer.json",
+                                "model": "swe-2-1-high",
+                                "task_id": "task-0",
+                                "deps": deps_value,
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(hod_orchestrate.subprocess, "run", FakeRunner(fail_if_run)),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    exit_code = hod_orchestrate.main(["launch-wave", "--manifest", str(manifest_path)])
+
+                self.assertEqual(exit_code, 2)
+                self.assertIn("deps", stderr.getvalue())
+
+    def test_cli_release_wave_rejects_malformed_manifest_entries_with_exit_2(self) -> None:
+        def fail_if_run(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            raise AssertionError("malformed release entries must be rejected before executing Orca")
+
+        malformed_items = (
+            "not-an-object",
+            {},
+            {"dispatch_id": 123},
+            {"dispatchId": ""},
+            {"dispatch": "dispatch-without-sanctioned-key"},
+        )
+        for item in malformed_items:
+            with self.subTest(item=item), tempfile.TemporaryDirectory() as tmp:
+                manifest_path = Path(tmp) / "release.json"
+                manifest_path.write_text(json.dumps([item]), encoding="utf-8")
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(hod_orchestrate.subprocess, "run", FakeRunner(fail_if_run)),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    exit_code = hod_orchestrate.main(["release-wave", "--manifest", str(manifest_path)])
+
+                self.assertEqual(exit_code, 2)
+                self.assertIn("release item", stderr.getvalue())
+
     def test_run_orca_json_reports_invalid_json_and_oserror(self) -> None:
         def invalid_json_runner(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
             self.assertEqual(kwargs["env"], {"ORCA_TERMINAL_HANDLE": "parent"})
@@ -531,6 +602,33 @@ class TestHodOrchestrate(unittest.TestCase):
         )
         for call in individual_close_calls:
             self.assertNotIn("--tab", call)
+
+    def test_release_wave_does_not_close_shared_tab_after_release_failure(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "orchestration", "worker-release") and "dispatch-bad" in argv:
+                return _completed(returncode=1, stderr="release failed", stdout="{}")
+            if _is_command(argv, "orchestration", "worker-release"):
+                return _completed({"result": {"released": True}})
+            if _is_command(argv, "terminal", "close"):
+                return _completed({"result": {"closed": True}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.release_wave(
+            [
+                {"dispatch_id": "dispatch-good", "terminal_handle": "pane-0"},
+                {"dispatch_id": "dispatch-bad", "terminal_handle": "pane-1"},
+            ],
+            close_tab=True,
+            tab_anchor_handle="pane-0",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["tab_closed"])
+        close_calls = [call for call in runner.calls if _is_command(call, "terminal", "close")]
+        self.assertEqual(close_calls, [])
 
 
 if __name__ == "__main__":
