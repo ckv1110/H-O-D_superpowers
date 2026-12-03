@@ -275,6 +275,51 @@ def _effective_shell(shell: str | None, cwd: Path | None) -> str | None:
     return "git-bash" if os.name == "nt" and cwd is not None else None
 
 
+def _worktree_show_args(cwd: Path) -> list[str]:
+    return [
+        "worktree", "show", "--environment", "local", "--worktree", cwd.as_posix(), "--json",
+    ]
+
+
+def _extract_worktree_selector(payload: dict | None) -> str | None:
+    data = _dict(payload)
+    result = _dict(data.get("result"))
+    worktree = _dict(result.get("worktree")) or _dict(data.get("worktree"))
+    if not worktree:
+        return None
+
+    worktree_id = _first(worktree.get("id"))
+    if not worktree_id or "::" not in worktree_id:
+        return None
+
+    selector = _first(_nested(worktree, "address", "worktree"), worktree.get("selector"))
+    if selector:
+        return selector
+
+    identity_key = _nested(worktree, "identity", "key")
+    if isinstance(identity_key, str) and identity_key:
+        if identity_key.startswith("identity:"):
+            return identity_key
+        return f"identity:{identity_key}"
+
+    if worktree_id.startswith(("id:", "identity:")):
+        return worktree_id
+    return f"id:{worktree_id}"
+
+
+def _resolve_cwd_worktree(
+    orca_cmd: str,
+    cwd: Path,
+    commands: list[list[str]],
+    env: dict[str, str] | None,
+    runner,
+) -> str | None:
+    rc, payload, _error = _execute_orca(orca_cmd, _worktree_show_args(cwd), commands, env, runner)
+    if _operation_failed(rc, payload):
+        return None
+    return _extract_worktree_selector(payload)
+
+
 def _terminal_create_args(worktree: str, title: str, devin_command: str, shell: str | None) -> list[str]:
     return [
         "terminal", "create", "--environment", "local", "--worktree", worktree,
@@ -391,16 +436,16 @@ def launch_worker(
     _validate_launch_inputs(worktree, title, config, model, task_id, run_id, spec_file)
     resolved_orca = resolve_orca_cmd(orca_cmd)
     cwd_path = Path(cwd) if cwd is not None else None
-    devin_command = build_devin_command(
-        Path(config), model, permission_mode, respect_workspace_trust, cwd_path
-    )
     commands: list[list[str]] = []
     task_args = [] if task_id else _task_create_args(title, str(run_id), Path(spec_file), deps)
-    create_args = _terminal_create_args(
-        worktree, title, devin_command, _effective_shell(shell, cwd_path)
-    )
 
     if dry_run:
+        devin_command = build_devin_command(
+            Path(config), model, permission_mode, respect_workspace_trust, cwd_path
+        )
+        create_args = _terminal_create_args(
+            worktree, title, devin_command, _effective_shell(shell, cwd_path)
+        )
         terminal_ref = "<terminal-handle>"
         task_ref = task_id or "<task-id>"
         planned = []
@@ -427,6 +472,20 @@ def launch_worker(
                 False, None, error="orchestration task-create did not return a task id", commands=commands
             )
 
+    terminal_worktree = worktree
+    command_cwd = cwd_path
+    if cwd_path is not None:
+        cwd_worktree = _resolve_cwd_worktree(resolved_orca, cwd_path, commands, env, runner)
+        if cwd_worktree:
+            terminal_worktree = cwd_worktree
+            command_cwd = None
+
+    devin_command = build_devin_command(
+        Path(config), model, permission_mode, respect_workspace_trust, command_cwd
+    )
+    create_args = _terminal_create_args(
+        terminal_worktree, title, devin_command, _effective_shell(shell, cwd_path)
+    )
     rc, payload, error = _execute_orca(resolved_orca, create_args, commands, env, runner)
     if _operation_failed(rc, payload):
         message = _failure_message("terminal create", rc, payload, error)
@@ -709,17 +768,17 @@ def _launch_grid_wave(
     runner,
 ) -> dict:
     resolved_orca = resolve_orca_cmd(orca_cmd)
-    devin_commands = [
-        build_devin_command(
-            item["config"], item["model"], item["permission_mode"],
-            item["respect_workspace_trust"], item["cwd"],
-        )
-        for item in items
-    ]
     shell = next((item["shell"] for item in items if item.get("shell")), None)
     if shell is None and os.name == "nt" and any(item["cwd"] is not None for item in items):
         shell = "git-bash"
     if dry_run:
+        devin_commands = [
+            build_devin_command(
+                item["config"], item["model"], item["permission_mode"],
+                item["respect_workspace_trust"], item["cwd"],
+            )
+            for item in items
+        ]
         return _grid_dry_run(items, parent_worktree, tab_title, devin_commands, shell, resolved_orca)
 
     setup_commands: list[list[str]] = []
@@ -751,7 +810,25 @@ def _launch_grid_wave(
                 )
         return _wave_output("grid", None, [result for result in results if result is not None], setup_commands)
 
-    create_args = _terminal_create_args(parent_worktree, tab_title, devin_commands[0], shell)
+    terminal_worktree = parent_worktree
+    pane_zero_command_cwd = items[0]["cwd"]
+    if pane_zero_command_cwd is not None:
+        cwd_worktree = _resolve_cwd_worktree(
+            resolved_orca, pane_zero_command_cwd, setup_commands, env, runner
+        )
+        if cwd_worktree:
+            terminal_worktree = cwd_worktree
+            pane_zero_command_cwd = None
+
+    devin_commands = [
+        build_devin_command(
+            item["config"], item["model"], item["permission_mode"],
+            item["respect_workspace_trust"],
+            pane_zero_command_cwd if index == 0 else item["cwd"],
+        )
+        for index, item in enumerate(items)
+    ]
+    create_args = _terminal_create_args(terminal_worktree, tab_title, devin_commands[0], shell)
     rc, payload, error = _execute_orca(resolved_orca, create_args, setup_commands, env, runner)
     if _operation_failed(rc, payload):
         message = _failure_message("terminal create", rc, payload, error)
