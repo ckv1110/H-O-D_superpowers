@@ -455,6 +455,173 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertTrue(devin_command.startswith("devin "))
         self.assertNotIn("cd 'C:/worktrees/grid child' &&", devin_command)
 
+    def test_launch_wave_grid_mixed_cwd_keeps_no_cwd_item_in_parent(self) -> None:
+        child_cwd = Path.cwd() / "worktrees" / "mixed child"
+        child_selector = "identity:wt2:local:mixed-child"
+
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "worktree", "show"):
+                self.assertEqual(_value_after(argv, "--worktree"), child_cwd.as_posix())
+                return _completed(
+                    {
+                        "result": {
+                            "worktree": {
+                                "id": f"repo-123::{child_cwd.as_posix()}",
+                                "address": {"worktree": child_selector},
+                            }
+                        }
+                    }
+                )
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminalHandle": "pane-0"}})
+            if _is_command(argv, "terminal", "split"):
+                return _completed({"result": {"split": {"handle": "pane-1"}}})
+            if _is_command(argv, "terminal", "set-pane-title"):
+                return _completed({"result": {"titleSet": True}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatchId": "dispatch-grid", "stage": "attached"}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.launch_wave(
+            [
+                {
+                    "title": "Child worker",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-child",
+                    "cwd": child_cwd.as_posix(),
+                },
+                {
+                    "title": "Parent worker",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-parent",
+                },
+            ],
+            layout="grid",
+            parent_worktree="parent-worktree",
+            tab_title="Wave Tab",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"], result)
+        create_call = next(call for call in runner.calls if _is_command(call, "terminal", "create"))
+        self.assertEqual(_value_after(create_call, "--worktree"), "parent-worktree")
+        anchor_command = _value_after(create_call, "--command")
+        self.assertTrue(anchor_command.startswith(f"cd '{child_cwd.as_posix()}' && devin "))
+        split_call = next(call for call in runner.calls if _is_command(call, "terminal", "split"))
+        split_command = _value_after(split_call, "--command")
+        self.assertTrue(split_command.startswith("devin "))
+
+    def test_launch_wave_grid_probes_first_cwd_item_when_pane_zero_has_no_cwd(self) -> None:
+        child_cwd = Path.cwd() / "worktrees" / "late child"
+        child_selector = "identity:wt2:local:late-child"
+        probe_count = 0
+
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            nonlocal probe_count
+            if _is_command(argv, "worktree", "show"):
+                probe_count += 1
+                self.assertEqual(_value_after(argv, "--worktree"), child_cwd.as_posix())
+                return _completed(
+                    {
+                        "result": {
+                            "worktree": {
+                                "id": f"repo-123::{child_cwd.as_posix()}",
+                                "address": {"worktree": child_selector},
+                            }
+                        }
+                    }
+                )
+            if _is_command(argv, "terminal", "create"):
+                return _completed({"result": {"terminalHandle": "pane-0"}})
+            if _is_command(argv, "terminal", "split"):
+                return _completed({"result": {"split": {"handle": "pane-1"}}})
+            if _is_command(argv, "terminal", "set-pane-title"):
+                return _completed({"result": {"titleSet": True}})
+            if _is_command(argv, "terminal", "wait"):
+                return _completed({"result": {}})
+            if _is_command(argv, "orchestration", "worker-start"):
+                return _completed({"result": {"dispatchId": "dispatch-grid", "stage": "attached"}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.launch_wave(
+            [
+                {
+                    "title": "Parent worker",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-parent",
+                },
+                {
+                    "title": "Child worker",
+                    "config": "worker/config.implementer.json",
+                    "model": "swe-2-1-high",
+                    "task_id": "task-child",
+                    "cwd": child_cwd.as_posix(),
+                },
+            ],
+            layout="grid",
+            parent_worktree="parent-worktree",
+            tab_title="Wave Tab",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(probe_count, 1)
+        create_call = next(call for call in runner.calls if _is_command(call, "terminal", "create"))
+        self.assertEqual(_value_after(create_call, "--worktree"), "parent-worktree")
+        split_call = next(call for call in runner.calls if _is_command(call, "terminal", "split"))
+        split_command = _value_after(split_call, "--command")
+        self.assertTrue(split_command.startswith(f"cd '{child_cwd.as_posix()}' && devin "))
+
+    def test_launch_with_cwd_normalizes_before_probe_and_cd(self) -> None:
+        probed_cwds = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            child_cwd = base / "child one"
+            other = base / "other"
+            child_cwd.mkdir()
+            other.mkdir()
+            messy_cwd = other / ".." / "child one"
+
+            def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+                if _is_command(argv, "worktree", "show"):
+                    probed_cwds.append(_value_after(argv, "--worktree"))
+                    return _completed(returncode=1, stderr="no git worktree at path", stdout="{}")
+                if _is_command(argv, "terminal", "create"):
+                    return _completed({"result": {"terminalHandle": "term-normalized"}})
+                if _is_command(argv, "terminal", "wait"):
+                    return _completed({"result": {}})
+                if _is_command(argv, "orchestration", "worker-start"):
+                    return _completed({"result": {"dispatchId": "dispatch-normalized", "stage": "attached"}})
+                raise AssertionError(f"unexpected command: {argv}")
+
+            runner = FakeRunner(handler)
+            result = hod_orchestrate.launch_worker(
+                worktree="parent-worktree",
+                title="Implement API",
+                config=Path("worker/config.implementer.json"),
+                model="swe-2-1-high",
+                task_id="task-normalized-cwd",
+                cwd=messy_cwd,
+                orca_cmd="orca-test",
+                runner=runner,
+            )
+
+            self.assertTrue(result["ok"], result["error"])
+            self.assertEqual(probed_cwds, [child_cwd.as_posix()])
+            create_call = next(call for call in runner.calls if _is_command(call, "terminal", "create"))
+            devin_command = _value_after(create_call, "--command")
+            self.assertTrue(devin_command.startswith(f"cd '{child_cwd.as_posix()}' && devin "))
+
     def test_launch_wave_tabs_partial_failure_returns_all_receipts_and_exits_1(self) -> None:
         def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
             if _is_command(argv, "terminal", "create"):

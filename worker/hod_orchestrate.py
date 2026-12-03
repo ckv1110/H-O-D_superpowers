@@ -21,6 +21,10 @@ def resolve_orca_cmd(override: str | None = None) -> str:
     return env_command if env_command else "orca"
 
 
+def _normalize_cwd(cwd: str | Path) -> Path:
+    return Path(cwd).expanduser().resolve()
+
+
 def build_devin_command(
     config_path: Path,
     model: str,
@@ -36,7 +40,7 @@ def build_devin_command(
     if not respect_workspace_trust:
         command += " --respect-workspace-trust false"
     if cwd is not None:
-        command = f"cd {shlex.quote(Path(cwd).as_posix())} && {command}"
+        command = f"cd {shlex.quote(_normalize_cwd(cwd).as_posix())} && {command}"
     return command
 
 
@@ -277,7 +281,7 @@ def _effective_shell(shell: str | None, cwd: Path | None) -> str | None:
 
 def _worktree_show_args(cwd: Path) -> list[str]:
     return [
-        "worktree", "show", "--environment", "local", "--worktree", cwd.as_posix(), "--json",
+        "worktree", "show", "--environment", "local", "--worktree", _normalize_cwd(cwd).as_posix(), "--json",
     ]
 
 
@@ -435,7 +439,7 @@ def launch_worker(
 ) -> dict:
     _validate_launch_inputs(worktree, title, config, model, task_id, run_id, spec_file)
     resolved_orca = resolve_orca_cmd(orca_cmd)
-    cwd_path = Path(cwd) if cwd is not None else None
+    cwd_path = _normalize_cwd(cwd) if cwd is not None else None
     commands: list[list[str]] = []
     task_args = [] if task_id else _task_create_args(title, str(run_id), Path(spec_file), deps)
 
@@ -597,7 +601,7 @@ def _normalize_wave_item(item: dict, index: int, require_worktree: bool) -> dict
         "spec_file": Path(spec_file) if spec_file is not None else None,
         "deps": _normalize_deps(item.get("deps")),
         "retry_of": item.get("retry_of") or item.get("retry-of"),
-        "cwd": Path(item["cwd"]) if item.get("cwd") is not None else None,
+        "cwd": _normalize_cwd(item["cwd"]) if item.get("cwd") is not None else None,
         "shell": item.get("shell"),
         "permission_mode": item.get("permission_mode", item.get("permission-mode", "dangerous")),
         "respect_workspace_trust": bool(
@@ -812,11 +816,13 @@ def _launch_grid_wave(
 
     terminal_worktree = parent_worktree
     pane_zero_command_cwd = items[0]["cwd"]
-    if pane_zero_command_cwd is not None:
+    first_cwd_item = next((item for item in items if item["cwd"] is not None), None)
+    has_no_cwd_item = any(item["cwd"] is None for item in items)
+    if first_cwd_item is not None:
         cwd_worktree = _resolve_cwd_worktree(
-            resolved_orca, pane_zero_command_cwd, setup_commands, env, runner
+            resolved_orca, first_cwd_item["cwd"], setup_commands, env, runner
         )
-        if cwd_worktree:
+        if cwd_worktree and not has_no_cwd_item:
             terminal_worktree = cwd_worktree
             pane_zero_command_cwd = None
 
