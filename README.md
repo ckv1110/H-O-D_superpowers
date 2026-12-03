@@ -2,7 +2,7 @@
 
 H-O-D Superpowers combines **Hermes Agent**, **Orca Desktop**, **Devin CLI**, and **Superpowers** into one pipeline.
 
-Hermes plans work, tracks tasks, and checks final results. Devin CLI TUI workers write and review code in Orca terminals. This setup replaces `superpowers:subagent-driven-development` and lowers Hermes token use.
+Hermes plans work, controls orchestration, and checks final evidence. Devin CLI TUI workers write and review code in Orca terminals. This design replaces `superpowers:subagent-driven-development` and lowers Hermes token use.
 
 ---
 
@@ -10,49 +10,131 @@ Hermes plans work, tracks tasks, and checks final results. Devin CLI TUI workers
 
 ```text
 HERMES AGENT (Lead Orchestrator in Orca Desktop)
-  - Plans work and runs final branch checks
-  - Writes short task bodies and joins contracts with write_worker_spec.py
-  - Tracks tasks with `orca orchestration` and wakes on worker mail
+  - Plans work and keeps the task ledger
+  - Writes short task bodies
+  - Builds worker specs with write_worker_spec.py --validate
+  - Builds review inputs with review_package.py
+  - Launches workers and waves with hod_orchestrate.py
+  - Wakes on Orca worker mail
           |
-          | `orca terminal create` -> `wait tui-idle` -> `worker-start --terminal`
+          | terminal create / split -> wait tui-idle -> worker-start
           +------------------------------------+
           v                                    v
-DEVIN TUI IMPLEMENTER(S)             DEVIN TUI REVIEWER (Fresh Worker)
-  - config.implementer.json            - config.reviewer.json (deny: ["edit"])
-  - --model swe-2-1-<tier>             - --model swe-2-1-xhigh
-  - Embedded tier contract             - Embedded orca-swe-review.md
-  - Runs TDD and tests                 - Checks code and spec (read-only)
-  - Uses `ask --wait` if blocked       - Sends verdict in `worker_done` mail
-  - Writes report and `worker_done`
+DEVIN TUI IMPLEMENTER                 DEVIN TUI REVIEWER
+  - config.implementer.json           - config.reviewer.json
+  - --model swe-2-1-<tier>            - read-only deny rules
+  - Role-scoped contract              - Role-scoped review contract
+  - Runs tests                        - Returns evidence in worker_done
 ```
 
 ### Key Design Choices
 
-- **Exact `SWE-2.1` model tiers:** `orca orchestration worker-start --agent devin` does not accept `--model`. This pipeline starts `devin` in an Orca terminal with `--model swe-2-1-<tier>`, then attaches that terminal.
-- **Low Hermes token use:** Hermes writes only a short task body file. `write_worker_spec.py` joins the contract and task body into one `--spec-file`.
-- **Read-only code review:** `config.reviewer.json` sets `"permissions": {"deny": ["edit"]}`. Reviewers can read files and run tests, but they cannot change files.
-- **Reliable mail and cleanup:** Idle Devin TUI prompts do not wake on async mail. Workers use `orca orchestration ask --wait`. Fix rounds start fresh terminals, and cleanup runs both `worker-release` and `terminal close`.
-- **Isolated worker configs:** Worker configs set `read_config_from.cloud: false` and `agents_standard: true`. The installer copies your `devin.org_id` and adds Orca status hooks. Your base Devin config stays unchanged.
+- **Two currencies:** Hermes context is paid currency. Devin TUI worker turns are free currency.
+- **Exact model tiers:** `worker-start --agent devin` cannot pin a model. The pipeline starts Devin with `--model swe-2-1-<tier>` before attachment.
+- **Nine role-scoped contracts:** Each worker receives only the rules for its role. This limits context use and read amplification.
+- **Three deterministic helpers:** Helper scripts validate specs, build review packages, and control Orca launches.
+- **Progressive disclosure:** The core skill stays small. Hermes loads four focused references only when needed.
+- **No worker subagents:** Both worker configs set top-level `"subagents_enabled": false`. Hermes controls all multi-agent orchestration through Orca.
+- **Read-only review:** `config.reviewer.json` denies file edits, web search, and mutating git or shell commands.
+- **Isolated worker configs:** Worker configs disable cloud config inheritance. The installer copies only selected local values.
+- **Safe base files:** The installer never changes base Devin `config.json`, Hermes `.env`, `config.yaml`, or `SOUL.md`.
 
-### Model Tiers
+## SWE-2.1 Tier and Contract Routing
 
-| Task Type | Contract | Model | Config |
+Use this table to select the contract and model. Review cost scales with risk.
+
+| Work | Contract | Model | Use |
 |---|---|---|---|
-| Mechanical | `orca-swe-medium.md` | `swe-2-1-medium` | `config.implementer.json` |
-| Routine (default) | `orca-swe-high.md` | `swe-2-1-high` | `config.implementer.json` |
-| Complex | `orca-swe-xhigh.md` | `swe-2-1-xhigh` | `config.implementer.json` |
-| Escalation | `orca-swe-max.md` | `swe-2-1-max` | `config.implementer.json` |
-| Independent review | `orca-swe-review.md` | `swe-2-1-xhigh` | `config.reviewer.json` (`edit` denied) |
+| Mechanical implementation | `orca-swe-medium.md` | `swe-2-1-medium` | Same-shape edits, renames, and transcription |
+| Routine implementation | `orca-swe-high.md` | `swe-2-1-high` | Default features, tests, and bugfixes |
+| Complex implementation | `orca-swe-xhigh.md` | `swe-2-1-xhigh` | Multi-file refactors, invariants, and subtle bugs |
+| Escalation | `orca-swe-max.md` | `swe-2-1-max` | Stalled work and round 4-5 escalation |
+| Fix rounds 1-3 | `orca-swe-fix.md` | `swe-2-1-high` | Findings-scoped fixes and regression tests |
+| Subtle concurrent fixes | `orca-swe-fix.md` | `swe-2-1-xhigh` | High-risk defects with interaction effects |
+| Initial review | `orca-swe-review.md` | `swe-2-1-high` | Mechanical or small low-risk diffs |
+| Initial review | `orca-swe-review.md` | `swe-2-1-xhigh` | Standard, complex, or high-risk diffs |
+| Re-review | `orca-swe-reverify.md` | `swe-2-1-high` | Scoped `FIX_BASE..HEAD` verdicts |
+| Final review | `orca-swe-final-review.md` | `swe-2-1-max` | Whole-branch `MERGE_BASE..HEAD` review |
+| Plan audit | `orca-swe-plan-audit.md` | `swe-2-1-xhigh` | Read-only plan and dependency audit |
+
+Route failures by cause. Add missing context and retry the same tier for `NEEDS_CONTEXT`. Raise the tier for reasoning limits. Split oversized work. Correct the plan before redispatch when the plan is wrong.
+
+## Worker Helpers
+
+The installer writes three helper scripts into `<devin-config-dir>/worker/`.
+
+| Helper | Purpose | Common command |
+|---|---|---|
+| `write_worker_spec.py` | Joins a contract and task body into one spec. `--validate` rejects empty objectives, unresolved placeholders, and missing required paths. | `write_worker_spec.py --contract <contract> --body <body> --out <spec> --validate` |
+| `review_package.py` | Builds deterministic review packages for git ranges or explicit files. It prints only the output path. | `review_package.py --mode git --repo <repo> --base <BASE> --head HEAD --out <package>` |
+| `hod_orchestrate.py` | Creates terminals, waits for TUI idle, starts workers, launches waves, and releases workers. | `hod_orchestrate.py launch-wave --layout grid --manifest <manifest> --json` |
+
+Use these helpers instead of hand-written shell plumbing. Keep specs, packages, reports, and manifests as files on disk.
+
+## Grid-Tab Monitoring Workflow
+
+Use grid waves only for 2-4 independent tasks with disjoint write ownership.
+
+1. Create one Orca child worktree for each task.
+2. Write a JSON wave manifest. Include each title, config, model, task, and child path.
+3. Launch the wave:
+
+```bash
+$PYTHON <devin-config-dir>/worker/hod_orchestrate.py launch-wave \
+  --layout grid \
+  --parent-worktree <parent> \
+  --tab-title "Wave K: <name>" \
+  --manifest <plan-workspace>/wave<K>-manifest.json \
+  --json
+```
+
+`--layout grid` creates one labeled monitoring tab beside the current tab. The pane layout is deterministic:
+
+| Workers | Layout |
+|---|---|
+| 1 | One pane |
+| 2 | `1×2` side-by-side |
+| 3 | `1+2`: one left pane and two stacked right panes |
+| 4 | `2×2` grid |
+
+Each pane receives a label with the task and tier. Example: `T4: api tests [SWE-2.1 High]`.
+
+After launch, end the turn. Do not poll the panes. Orca wakes Hermes when worker mail arrives.
+
+When all workers finish, release the wave once:
+
+```bash
+$PYTHON <devin-config-dir>/worker/hod_orchestrate.py release-wave \
+  --close-tab \
+  --manifest <plan-workspace>/wave<K>-manifest.json \
+  --json
+```
+
+`release-wave --close-tab` releases all dispatches. It closes the shared tab once through the anchor handle. Remove child worktrees only after integration or deliberate parking.
+
+`--deps` controls task order only. It does not prove review quality. Integrate accepted upstream work before starting dependent work.
 
 ---
 
-## Install With an AI Agent
+## Quick Start
 
 1. Clone this repository.
-2. Open it in **Orca Desktop** with **Hermes Agent** (or another local coding agent).
+2. Open it in **Orca Desktop** with **Hermes Agent** or another local coding agent.
 3. Paste this prompt:
 
 > Follow the **Installation Runbook** in `README.md` inside `<path-to>/H-O-D_superpowers`. Install all dependencies and set up H-O-D Superpowers on this machine. Run `scripts/doctor.py` until all checks pass. Do not change my `SOUL.md` or base Devin `config.json` without asking. Report the exact command output.
+
+### Recommended SOUL.md Snippet
+
+The `snippets/hermes-soul-snippet.md` snippet is **Recommended**. It gives Hermes the token-discipline and reporting rules. Append it only after user approval.
+
+From the repository root in a POSIX shell or Git Bash, run:
+
+```bash
+awk '/^```markdown$/{flag=1;next} flag && /^```$/{exit} flag' snippets/hermes-soul-snippet.md >> "$HERMES_HOME/SOUL.md"
+```
+
+This command appends only the fenced markdown content. The installer never edits `SOUL.md` automatically.
 
 ---
 
@@ -94,21 +176,26 @@ $PYTHON --version
 ### Step 2: Install Dependencies
 
 1. Install and enable the `obra/superpowers` plugin for Hermes:
+
    ```bash
    hermes plugins install https://github.com/obra/superpowers.git --enable
    ```
+
    If it is already installed, run `hermes plugins enable superpowers`.
 
 2. Install the Orca `orca-cli` and `orchestration` skills:
+
    ```bash
    "$ORCA" skills install --skill orca-cli --skill orchestration
    ```
 
 3. Enable Orca status hooks for Hermes and Devin:
+
    ```bash
    "$ORCA" agent hooks on
    "$ORCA" agent hooks status --json
    ```
+
    Do not pass `--environment` to `orca agent hooks`.
 
 ### Step 3: Run the Installer
@@ -120,13 +207,15 @@ $PYTHON scripts/install.py --dry-run
 $PYTHON scripts/install.py
 ```
 
-`scripts/install.py` writes only these files:
+The dry run must list 19 installed files. These files are:
 
-- `<devin-config-dir>/worker/write_worker_spec.py`
-- `<devin-config-dir>/worker/contracts/orca-swe-{medium,high,xhigh,max,review}.md`
-- `<devin-config-dir>/worker/config.implementer.json` (copies `devin.org_id`, `theme_mode`, and `shell`; adds Orca hooks; disables cloud config)
-- `<devin-config-dir>/worker/config.reviewer.json` (same as above, plus `"permissions": {"deny": ["edit"]}`)
-- `<hermes-home>/skills/autonomous-ai-agents/orca-devin-superpowers/SKILL.md` (sets your local worker path and Python command)
+- 3 helper scripts: `write_worker_spec.py`, `review_package.py`, and `hod_orchestrate.py`
+- 9 contracts: `orca-swe-{medium,high,xhigh,max,fix,review,reverify,final-review,plan-audit}.md`
+- 2 worker configs: `config.implementer.json` and `config.reviewer.json`
+- 1 Hermes skill: `orca-devin-superpowers/SKILL.md`
+- 4 skill references: `references/{preflight,fix-loop,final-review,parallel-waves}.md`
+
+The installer copies your `devin.org_id`, `theme_mode`, and `shell` values into worker configs. It adds Orca status hooks when they exist. It does not copy secrets into this repository.
 
 If your machine uses custom paths, pass explicit flags:
 
@@ -146,14 +235,15 @@ $PYTHON scripts/doctor.py
 $PYTHON -m unittest discover -s tests -v
 ```
 
-Both commands must exit `0` (`Overall: PASS` and all tests `OK`). If a check fails, run its printed `Fix:` command, then run `scripts/doctor.py` again.
+Both commands must exit `0`. Doctor must print `Overall: PASS`. Tests must print `OK`.
 
-### Step 5: Optional Setup and Restart
+If a check fails, run its printed `Fix:` command. Then run `scripts/doctor.py` again.
 
-1. **Optional:** Ask the user before adding `snippets/hermes-soul-snippet.md` to `$HERMES_HOME/SOUL.md`. That line tells Hermes to prefer `orca-devin-superpowers` over `delegate_task` for coding and review tasks.
-2. Open a **new Hermes chat** in Orca Desktop so Hermes loads the new plugin and skill.
+### Step 5: Restart Hermes
 
-### Step 6: Optional Smoke Test
+Open a **new Hermes chat** in Orca Desktop. Hermes then loads the new plugin, skill, and references.
+
+### Optional Smoke Test
 
 In a new Hermes chat inside Orca Desktop, run this prompt:
 
@@ -164,10 +254,29 @@ In a new Hermes chat inside Orca Desktop, run this prompt:
 
 Expected result:
 
-- Hermes builds worker specs with `write_worker_spec.py`.
+- Hermes builds worker specs with `write_worker_spec.py --validate`.
 - Both workers send `worker_done` mail.
 - The reviewer returns `APPROVED` without changing files.
-- Hermes closes both worker terminals (`ptyKilled: true`).
+- Hermes closes both worker terminals.
+
+### Optional Interactive Devin Model Tip
+
+For interactive Devin use, `agent.pinned_models` can cycle through pinned SWE-2.1 tiers:
+
+```json
+{
+  "agent": {
+    "pinned_models": [
+      "swe-2-1-medium",
+      "swe-2-1-high",
+      "swe-2-1-xhigh",
+      "swe-2-1-max"
+    ]
+  }
+}
+```
+
+Do not add this setting to worker configs. Worker launches already pin one exact model with `--model`.
 
 ---
 
@@ -175,29 +284,39 @@ Expected result:
 
 ```text
 H-O-D_superpowers/
-├── .github/workflows/ci.yml               # Cross-platform unittest CI (Ubuntu/Windows/macOS)
+├── .github/workflows/ci.yml               # Cross-platform unittest CI
 ├── README.md                              # Overview and installation runbook
 ├── LICENSE                                # MIT license
 ├── skill/
 │   └── orca-devin-superpowers/
-│       └── SKILL.md.tmpl                  # Portable Hermes orchestrator skill template
+│       ├── SKILL.md.tmpl                  # Lean Hermes orchestrator template
+│       └── references/
+│           ├── preflight.md.tmpl          # Plan audit workflow
+│           ├── fix-loop.md.tmpl           # Bounded fix and reverify loop
+│           ├── final-review.md.tmpl       # Whole-branch final review
+│           └── parallel-waves.md.tmpl     # Grid-tab parallel waves
 ├── worker/
-│   ├── write_worker_spec.py               # Joins contract + task body -> --spec-file
+│   ├── write_worker_spec.py               # Contract + task body spec builder
+│   ├── review_package.py                  # Deterministic review package builder
+│   ├── hod_orchestrate.py                 # Orca launch and release wrapper
 │   ├── config.implementer.template.json   # Implementer profile template
-│   ├── config.reviewer.template.json      # Read-only reviewer profile template (edit denied)
+│   ├── config.reviewer.template.json      # Read-only reviewer profile template
 │   └── contracts/
 │       ├── orca-swe-medium.md
 │       ├── orca-swe-high.md
 │       ├── orca-swe-xhigh.md
 │       ├── orca-swe-max.md
-│       └── orca-swe-review.md
+│       ├── orca-swe-fix.md
+│       ├── orca-swe-review.md
+│       ├── orca-swe-reverify.md
+│       ├── orca-swe-final-review.md
+│       └── orca-swe-plan-audit.md
 ├── snippets/
-│   └── hermes-soul-snippet.md             # Optional SOUL.md line
+│   └── hermes-soul-snippet.md             # Recommended SOUL.md snippet
 ├── scripts/
 │   ├── install.py                         # Cross-platform idempotent installer
 │   └── doctor.py                          # Installation checker
-└── tests/
-    └── test_install_and_spec.py           # Stdlib unittest suite
+└── tests/                                 # Stdlib unittest suite
 ```
 
 ---
@@ -206,8 +325,15 @@ H-O-D_superpowers/
 
 | Problem | Cause | Fix |
 |---|---|---|
-| Windows `python3` exits with code `49` | Bare `python3` runs the Microsoft Store stub. | Pass `--python-cmd "py -3.13"` (or your venv `python.exe`) to `scripts/install.py`. |
-| `selector_ambiguous` on terminal create | Multiple Orca workspaces share one folder. | Use `name:<worktree>` or `identity:<key>` for git repos. For non-git folders, find `folder:<uuid>` with `"$ORCA" status --json` and `"$ORCA" agent show <orcaSessionId> --environment local --json`. |
-| `blockedReason: "agent-trust-workspace"` | Devin asks to trust the workspace on first run. | Read the screen with `orca terminal read --screen`, press Enter with `orca terminal send --enter`, and wait for `tui-idle`. |
-| Worker terminals stay open after completion | `worker-release` does not close the PTY. | Run both `orca orchestration worker-release --dispatch <id>` and `orca terminal close --terminal <handle>`. |
-| Devin TUI stalls on follow-up mail | Idle Devin TUI prompts do not wake on async mail. | Use `orca orchestration ask --wait --timeout-ms 600000` in workers, and start a fresh terminal for fix rounds. |
+| Windows `python3` exits with code `49` | Bare `python3` runs the Microsoft Store stub. | Pass `--python-cmd "py -3.13"` or your venv `python.exe` to `scripts/install.py`. |
+| `selector_ambiguous` on terminal create | Multiple Orca workspaces share one folder. | Use `name:<worktree>` or `identity:<key>` for git repos. For non-git folders, use the correct `folder:<uuid>` selector. |
+| `blockedReason: "agent-trust-workspace"` | Devin asks to trust the workspace on first run. | Inspect the screen. Confirm only the intended workspace. `hod_orchestrate.py --auto-trust` can confirm once. |
+| Worker terminals stay open | `worker-release` does not close the PTY. | Use `hod_orchestrate.py release` or run both `worker-release` and `terminal close`. |
+| A grid tab remains open | The wave used one shared tab. | Use `hod_orchestrate.py release-wave --close-tab`. |
+| Devin TUI stalls on follow-up mail | Idle Devin TUI prompts do not wake on async mail. | Use `orca orchestration ask --wait --timeout-ms 600000` in workers. Start a fresh terminal for fix rounds. |
+| Doctor reports `subagents_enabled` | A worker config drifted or is old. | Re-run `scripts/install.py`. The correct value is top-level `"subagents_enabled": false`. |
+| Doctor reports reviewer deny rules | The reviewer config is incomplete. | Re-run `scripts/install.py`. Do not remove `edit`, `web_search`, or mutating `Exec(...)` denies. |
+| Doctor reports missing helpers | One of the 3 helper scripts is absent. | Re-run `scripts/install.py`. Then run doctor again. |
+| Doctor reports missing contracts | One of the 9 contracts is absent. | Re-run `scripts/install.py`. Then run doctor again. |
+| Doctor reports unresolved templates | A rendered skill file still contains `{{...}}`. | Re-run `scripts/install.py` with explicit `--hermes-home`, `--devin-config-dir`, and `--python-cmd`. |
+| Helper smoke checks fail | Python cannot run a helper, or a helper input is invalid. | Run the printed command. Fix the Python command or reinstall the helper files. |
