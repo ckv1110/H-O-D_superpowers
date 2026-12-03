@@ -76,17 +76,19 @@ Use these helpers instead of hand-written shell plumbing. Keep specs, packages, 
 Use grid waves only for 2-4 independent tasks with disjoint write ownership.
 
 1. Create one Orca child worktree for each task.
-2. Write a JSON wave manifest. Include each title, config, model, task, and child path.
-3. Launch the wave:
+2. Write a JSON launch manifest. Include each title, config, model, task, and child path.
+3. Launch the wave. Save the complete launch JSON receipt as the release manifest:
 
 ```bash
 $PYTHON <devin-config-dir>/worker/hod_orchestrate.py launch-wave \
   --layout grid \
   --parent-worktree <parent> \
   --tab-title "Wave K: <name>" \
-  --manifest <plan-workspace>/wave<K>-manifest.json \
-  --json
+  --manifest <plan-workspace>/wave<K>-launch-manifest.json \
+  --json > <plan-workspace>/wave<K>-release-manifest.json
 ```
+
+The release manifest must contain the complete launch JSON receipt. The `results` list contains one `dispatch_id` for each worker. The top-level `tab_anchor_handle` identifies the shared tab. Do not pass the input launch manifest to `release-wave`; it does not contain dispatch IDs.
 
 `--layout grid` creates one labeled monitoring tab beside the current tab. The pane layout is deterministic:
 
@@ -106,11 +108,11 @@ When all workers finish, release the wave once:
 ```bash
 $PYTHON <devin-config-dir>/worker/hod_orchestrate.py release-wave \
   --close-tab \
-  --manifest <plan-workspace>/wave<K>-manifest.json \
+  --manifest <plan-workspace>/wave<K>-release-manifest.json \
   --json
 ```
 
-`release-wave --close-tab` releases all dispatches. It closes the shared tab once through the anchor handle. Remove child worktrees only after integration or deliberate parking.
+`release-wave --close-tab` reads `results` from the saved receipt. It releases every `dispatch_id` and closes the shared tab once through `tab_anchor_handle`. Remove child worktrees only after integration or deliberate parking.
 
 `--deps` controls task order only. It does not prove review quality. Integrate accepted upstream work before starting dependent work.
 
@@ -131,10 +133,12 @@ The `snippets/hermes-soul-snippet.md` snippet is **Recommended**. It gives Herme
 From the repository root in a POSIX shell or Git Bash, run:
 
 ```bash
+HERMES_HOME="${HERMES_HOME:-${LOCALAPPDATA:+$LOCALAPPDATA/hermes}}"
+HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 awk '/^```markdown$/{flag=1;next} flag && /^```$/{exit} flag' snippets/hermes-soul-snippet.md >> "$HERMES_HOME/SOUL.md"
 ```
 
-This command appends only the fenced markdown content. The installer never edits `SOUL.md` automatically.
+These commands append only the fenced markdown content. The first two lines preserve a set `HERMES_HOME`. They use the Windows installer default when `LOCALAPPDATA` exists. They use `$HOME/.hermes` otherwise. If the installer printed a custom `HERMES_HOME`, set `HERMES_HOME` to that path before the append. The installer never edits `SOUL.md` automatically.
 
 ---
 
@@ -327,7 +331,7 @@ H-O-D_superpowers/
 |---|---|---|
 | Windows `python3` exits with code `49` | Bare `python3` runs the Microsoft Store stub. | Pass `--python-cmd "py -3.13"` or your venv `python.exe` to `scripts/install.py`. |
 | `selector_ambiguous` on terminal create | Multiple Orca workspaces share one folder. | Use `name:<worktree>` or `identity:<key>` for git repos. For non-git folders, use the correct `folder:<uuid>` selector. |
-| `blockedReason: "agent-trust-workspace"` | Devin asks to trust the workspace on first run. | Inspect the screen. Confirm only the intended workspace. `hod_orchestrate.py --auto-trust` can confirm once. |
+| `blockedReason: "agent-trust-workspace"` | Devin asks to trust the workspace on first run. | Inspect the screen. Confirm only the intended workspace. Add `--auto-trust` to the failed launch command, for example `hod_orchestrate.py launch --auto-trust ...`, to confirm once. |
 | Worker terminals stay open | `worker-release` does not close the PTY. | Use `hod_orchestrate.py release` or run both `worker-release` and `terminal close`. |
 | A grid tab remains open | The wave used one shared tab. | Use `hod_orchestrate.py release-wave --close-tab`. |
 | Devin TUI stalls on follow-up mail | Idle Devin TUI prompts do not wake on async mail. | Use `orca orchestration ask --wait --timeout-ms 600000` in workers. Start a fresh terminal for fix rounds. |
