@@ -2,8 +2,14 @@
 """Concatenate an Orca worker contract and task body into one worker spec."""
 
 import argparse
+import re
 import sys
 from pathlib import Path
+
+
+OBJECTIVE_HEADING_RE = re.compile(r"(?m)^##[ \t]+Objective[ \t]*\r?$")
+NEXT_HEADING_RE = re.compile(r"(?m)^##\s")
+TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 
 
 def read_input(path, label):
@@ -21,11 +27,54 @@ def read_input(path, label):
         raise SystemExit(2)
 
 
+def _require_path_errors(require_paths):
+    errors = []
+    for path in require_paths:
+        if not Path(path).is_file():
+            errors.append(f"required path does not exist or is not a file: {path}")
+    return errors
+
+
+def validate_spec_inputs(contract: str, body: str, require_paths: list[Path]) -> list[str]:
+    errors = []
+    if not contract.strip():
+        errors.append("contract is empty")
+    if not body.strip():
+        errors.append("body is empty")
+
+    objective_match = OBJECTIVE_HEADING_RE.search(body)
+    if objective_match is None:
+        errors.append("body is missing a ## Objective heading")
+    else:
+        remainder = body[objective_match.end() :]
+        next_heading = NEXT_HEADING_RE.search(remainder)
+        objective_section = remainder[: next_heading.start()] if next_heading else remainder
+        objective_lines = [line.strip() for line in objective_section.splitlines() if line.strip()]
+        if not objective_lines:
+            errors.append("## Objective section is empty")
+        elif all(line.startswith("<") and line.endswith(">") for line in objective_lines):
+            errors.append("## Objective section contains only template placeholders")
+
+    tokens = sorted(set(TEMPLATE_TOKEN_RE.findall(contract)) | set(TEMPLATE_TOKEN_RE.findall(body)))
+    if tokens:
+        errors.append("unresolved template tokens in contract or body: " + ", ".join(tokens))
+
+    errors.extend(_require_path_errors(require_paths))
+    return errors
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Write an Orca worker spec from contract and body files.")
     parser.add_argument("--contract", required=True, help="UTF-8 contract markdown path")
     parser.add_argument("--body", required=True, help="UTF-8 task body markdown path")
     parser.add_argument("--out", required=True, help="output spec path")
+    parser.add_argument("--validate", action="store_true", help="validate spec structure before writing")
+    parser.add_argument(
+        "--require-path",
+        action="append",
+        default=[],
+        help="required context file path; repeatable and checked before writing",
+    )
     args = parser.parse_args(argv)
 
     contract_path = Path(args.contract)
@@ -33,6 +82,16 @@ def main(argv=None):
     out_path = Path(args.out)
     contract = read_input(contract_path, "contract")
     body = read_input(body_path, "body")
+    require_paths = [Path(path) for path in args.require_path]
+
+    if args.validate:
+        validation_errors = validate_spec_inputs(contract, body, require_paths)
+    else:
+        validation_errors = _require_path_errors(require_paths)
+    if validation_errors:
+        for error in validation_errors:
+            print(f"error: validation failed: {error}", file=sys.stderr)
+        return 2
 
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)

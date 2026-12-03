@@ -15,3 +15,5 @@ Thumbs.db
 worker/config.implementer.json
 worker/config.reviewer.json
 *.bak
+HANDOVER.md
+docs/

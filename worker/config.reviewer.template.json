@@ -1,8 +1,8 @@
 {
   "version": 1,
+  "subagents_enabled": false,
   "agent": {
     "model": "swe-2-1-high",
-    "subagent_model": "swe-2-1-high",
     "preferred_family_models": {
       "swe-2-1": "swe-2-1-high"
     }
@@ -24,8 +24,29 @@
     "zed": false
   },
   "permissions": {
+    "allow": [
+      "Exec(orca orchestration send)",
+      "Exec(git log)",
+      "Exec(git diff)",
+      "Exec(git show)",
+      "Exec(git status)",
+      "Exec(git rev-parse)",
+      "Exec(git merge-base)",
+      "Exec(orca orchestration ask)",
+      "Exec(orca orchestration check)"
+    ],
     "deny": [
-      "edit"
+      "edit",
+      "web_search",
+      "Exec(git add)",
+      "Exec(git commit)",
+      "Exec(git checkout)",
+      "Exec(git reset)",
+      "Exec(git clean)",
+      "Exec(git push)",
+      "Exec(git merge)",
+      "Exec(git rebase)",
+      "Exec(rm)"
     ]
   }
 }
