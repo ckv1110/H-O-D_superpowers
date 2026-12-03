@@ -105,6 +105,16 @@ class TestHodOrchestrate(unittest.TestCase):
             "--model swe-2-1-high --permission-mode dangerous --respect-workspace-trust false",
         )
 
+    def test_build_devin_command_supports_reviewer_normal_permission_mode(self) -> None:
+        command = hod_orchestrate.build_devin_command(
+            Path("worker/config.reviewer.json"),
+            "swe-2-1-high",
+            permission_mode="normal",
+        )
+
+        self.assertIn("--permission-mode normal", command)
+        self.assertNotIn("--permission-mode dangerous", command)
+
     def test_cli_deps_accepts_json_array_or_comma_values(self) -> None:
         self.assertEqual(hod_orchestrate._parse_deps("task-a, task-b"), ["task-a", "task-b"])
         self.assertEqual(hod_orchestrate._parse_deps('["task-a", "task-b"]'), ["task-a", "task-b"])

@@ -62,7 +62,6 @@ class TestWorkerConfigTemplates(unittest.TestCase):
         self.assertEqual(
             config["permissions"]["allow"],
             [
-                "Exec(py -3.13 -m unittest)",
                 "Exec(orca orchestration send)",
                 "Exec(git log)",
                 "Exec(git diff)",
@@ -70,7 +69,8 @@ class TestWorkerConfigTemplates(unittest.TestCase):
                 "Exec(git status)",
                 "Exec(git rev-parse)",
                 "Exec(git merge-base)",
-                "Exec(git branch)",
+                "Exec(orca orchestration ask)",
+                "Exec(orca orchestration check)",
             ],
         )
         skill_text = (REPO_ROOT / "skill" / "orca-devin-superpowers" / "SKILL.md.tmpl").read_text(encoding="utf-8")

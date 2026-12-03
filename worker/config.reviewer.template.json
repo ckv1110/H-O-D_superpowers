@@ -25,7 +25,6 @@
   },
   "permissions": {
     "allow": [
-      "Exec(py -3.13 -m unittest)",
       "Exec(orca orchestration send)",
       "Exec(git log)",
       "Exec(git diff)",
@@ -33,7 +32,8 @@
       "Exec(git status)",
       "Exec(git rev-parse)",
       "Exec(git merge-base)",
-      "Exec(git branch)"
+      "Exec(orca orchestration ask)",
+      "Exec(orca orchestration check)"
     ],
     "deny": [
       "edit",
