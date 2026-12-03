@@ -1008,10 +1008,19 @@ def _release_value(item: dict, *names: str) -> str | None:
     return None
 
 
+def _is_failed_launch_receipt(item: dict) -> bool:
+    if "ok" in item and not item["ok"]:
+        return True
+    error = item.get("error")
+    return isinstance(error, str) and bool(error)
+
+
 def _validate_release_items(items: list[dict]) -> None:
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"release item {index} is not an object")
+        if _is_failed_launch_receipt(item):
+            continue
         if _release_value(item, "dispatch_id", "dispatchId") is None:
             raise ValueError(f"release item {index} must include a non-empty string dispatch_id")
 
@@ -1039,6 +1048,21 @@ def release_wave(
         terminal_handle = _release_value(item, "terminal_handle", "terminalHandle", "terminal")
         if terminal_handle:
             terminal_handles.append(terminal_handle)
+        if _is_failed_launch_receipt(item):
+            skipped = {
+                "ok": False,
+                "skipped": True,
+                "reason": "no dispatch_id (failed launch)",
+                "task_id": item.get("task_id", item.get("taskId")),
+                "dispatch_id": dispatch_id,
+                "terminal_handle": terminal_handle,
+                "commands": [],
+            }
+            launch_error = item.get("error")
+            if isinstance(launch_error, str) and launch_error:
+                skipped["launch_error"] = launch_error
+            results.append(skipped)
+            continue
         receipt = release_worker(
             dispatch_id,
             terminal_handle=terminal_handle if not close_tab else None,
@@ -1056,7 +1080,8 @@ def release_wave(
             errors.append(str(receipt["error"]))
 
     tab_closed = False
-    if close_tab and all(result.get("ok") for result in results):
+    release_results = [result for result in results if not result.get("skipped")]
+    if close_tab and all(result.get("ok") for result in release_results):
         close_handle = tab_anchor_handle or next((handle for handle in terminal_handles if handle), None)
         if close_handle is None:
             errors.append("close_tab requested but no terminal handle is available")

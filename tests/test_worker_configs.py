@@ -59,6 +59,23 @@ class TestWorkerConfigTemplates(unittest.TestCase):
                 "Exec(rm)",
             ],
         )
+        self.assertEqual(
+            config["permissions"]["allow"],
+            [
+                "Exec(py -3.13 -m unittest)",
+                "Exec(orca orchestration send)",
+                "Exec(git log)",
+                "Exec(git diff)",
+                "Exec(git show)",
+                "Exec(git status)",
+                "Exec(git rev-parse)",
+                "Exec(git merge-base)",
+                "Exec(git branch)",
+            ],
+        )
+        skill_text = (REPO_ROOT / "skill" / "orca-devin-superpowers" / "SKILL.md.tmpl").read_text(encoding="utf-8")
+        self.assertIn("config.reviewer.json --model swe-2-1-high --permission-mode normal", skill_text)
+        self.assertNotIn("config.reviewer.json --model swe-2-1-high --permission-mode dangerous", skill_text)
         for key in ("version", "shell", "theme_mode", "read_config_from"):
             self.assertIn(key, config)
 

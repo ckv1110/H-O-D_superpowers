@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 
-OBJECTIVE_HEADING_RE = re.compile(r"(?m)^##\s+Objective\s*$")
+OBJECTIVE_HEADING_RE = re.compile(r"(?m)^##[ \t]+Objective[ \t]*\r?$")
 NEXT_HEADING_RE = re.compile(r"(?m)^##\s")
 TEMPLATE_TOKEN_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 

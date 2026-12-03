@@ -123,6 +123,27 @@ class TestSkillTemplates(unittest.TestCase):
         text = self.reference_text("parallel-waves.md")
         self.assertIn("--layout grid", text)
         self.assertIn("release-wave --close-tab", text)
+        self.assertIn("complete launch JSON receipt", text)
+        self.assertIn("<plan-workspace>/wave<K>-release-manifest.json", text)
+        self.assertIn("`results`", text)
+        self.assertIn("`tab_anchor_handle`", text)
+
+        release_block_start = text.index("release-wave --close-tab")
+        release_block_end = text.index("```", release_block_start)
+        release_block = text[release_block_start:release_block_end]
+        self.assertIn("<plan-workspace>/wave<K>-release-manifest.json", release_block)
+        self.assertNotIn("<plan-workspace>/wave<K>-manifest.json", release_block)
+
+    def test_final_review_instructs_oversized_package_handling(self) -> None:
+        text = self.reference_text("final-review.md")
+        self.assertIn("Check the generated package size", text)
+        self.assertIn("--max-diff-bytes", text)
+        self.assertIn("supplemental packages", text)
+
+    def test_reviewer_launch_uses_normal_permission_mode(self) -> None:
+        text = self.skill_text()
+        self.assertIn("config.reviewer.json --model swe-2-1-high --permission-mode normal", text)
+        self.assertNotIn("config.reviewer.json --model swe-2-1-high --permission-mode dangerous", text)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ Load this reference after every planned task has settled, task-level reviews are
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <repo-or-worktree> --base <MERGE_BASE> --head HEAD --out <plan-workspace>/final-review-pkg.md
 ```
 
+5. Check the generated package size and truncation marker. If the diff exceeds the 200,000-byte cap, regenerate the package with `--max-diff-bytes <bytes>` large enough for the full diff, or generate supplemental packages per file or per directory. Give the reviewer every package path and instruct the reviewer to read the main package and all supplemental packages.
+
 ## 2. Dispatch the Final Reviewer
 
 Write `<plan-workspace>/final-review-body.md` with:

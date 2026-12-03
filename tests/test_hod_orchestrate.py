@@ -903,6 +903,46 @@ class TestHodOrchestrate(unittest.TestCase):
         for call in individual_close_calls:
             self.assertNotIn("--tab", call)
 
+    def test_release_wave_skips_failed_launch_receipt_and_releases_valid_dispatch(self) -> None:
+        def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
+            if _is_command(argv, "orchestration", "worker-release"):
+                return _completed({"result": {"released": True}})
+            if _is_command(argv, "terminal", "close"):
+                return _completed({"result": {"closed": True}})
+            raise AssertionError(f"unexpected command: {argv}")
+
+        runner = FakeRunner(handler)
+        result = hod_orchestrate.release_wave(
+            [
+                {
+                    "ok": True,
+                    "task_id": "task-good",
+                    "dispatch_id": "dispatch-good",
+                    "terminal_handle": "pane-0",
+                },
+                {
+                    "ok": False,
+                    "task_id": "task-bad",
+                    "error": "terminal create failed",
+                    "terminal_handle": "pane-1",
+                },
+            ],
+            close_tab=True,
+            tab_anchor_handle="pane-0",
+            orca_cmd="orca-test",
+            runner=runner,
+        )
+
+        self.assertTrue(result["ok"], result["error"])
+        self.assertTrue(result["tab_closed"])
+        release_calls = [call for call in runner.calls if _is_command(call, "orchestration", "worker-release")]
+        self.assertEqual(len(release_calls), 1)
+        self.assertIn("dispatch-good", release_calls[0])
+        skipped = result["results"][1]
+        self.assertFalse(skipped["ok"])
+        self.assertTrue(skipped["skipped"])
+        self.assertEqual(skipped["reason"], "no dispatch_id (failed launch)")
+
     def test_release_wave_does_not_close_shared_tab_after_release_failure(self) -> None:
         def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
             if _is_command(argv, "orchestration", "worker-release") and "dispatch-bad" in argv:

@@ -24,6 +24,17 @@
     "zed": false
   },
   "permissions": {
+    "allow": [
+      "Exec(py -3.13 -m unittest)",
+      "Exec(orca orchestration send)",
+      "Exec(git log)",
+      "Exec(git diff)",
+      "Exec(git show)",
+      "Exec(git status)",
+      "Exec(git rev-parse)",
+      "Exec(git merge-base)",
+      "Exec(git branch)"
+    ],
     "deny": [
       "edit",
       "web_search",

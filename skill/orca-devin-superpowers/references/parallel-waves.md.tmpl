@@ -30,7 +30,7 @@ Write a JSON manifest with one entry per task. Include the task id or run/spec i
 Launch the wave with:
 
 ```bash
-{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch-wave --layout grid --parent-worktree <parent> --tab-title "Wave K: <name>" --manifest <plan-workspace>/wave<K>-manifest.json --json
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch-wave --layout grid --parent-worktree <parent> --tab-title "Wave K: <name>" --manifest <plan-workspace>/wave<K>-manifest.json --json > <plan-workspace>/wave<K>-release-manifest.json
 ```
 
 Use `--layout grid` for one labeled monitoring tab in the next tab. The helper uses `--respect-workspace-trust false` in the Devin command when appropriate and auto-confirms only the intended workspace trust prompt when `--auto-trust` is enabled. Grid topology is deterministic:
@@ -71,13 +71,13 @@ Conflict handling:
 
 ## 7. Release and Cleanup
 
-After all dispatches in the wave are finished and needed terminals are no longer useful for inspection, release the whole wave once:
+After all dispatches in the wave are finished and needed terminals are no longer useful for inspection, release the whole wave once. Save the complete launch JSON receipt, including `results` and `tab_anchor_handle`, as `<plan-workspace>/wave<K>-release-manifest.json`. The launch command in section 3 writes this file directly. Do not pass the input launch manifest to `release-wave`; it does not contain dispatch IDs.
 
 ```bash
-{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py release-wave --close-tab --manifest <plan-workspace>/wave<K>-manifest.json --json
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py release-wave --close-tab --manifest <plan-workspace>/wave<K>-release-manifest.json --json
 ```
 
-`release-wave --close-tab` releases all dispatches and closes the shared grid tab once through the anchor handle. Then remove only the child worktrees created for the wave after their accepted commits are integrated or deliberately parked:
+`release-wave --close-tab` reads the saved receipt, releases all dispatch IDs, and closes the shared grid tab once through the anchor handle. Then remove only the child worktrees created for the wave after their accepted commits are integrated or deliberately parked:
 
 ```bash
 orca worktree rm --force <child-worktree-selector>

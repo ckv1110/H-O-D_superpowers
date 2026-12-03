@@ -83,6 +83,19 @@ class TestWriteWorkerSpecValidation(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertFalse(out.parent.exists())
 
+    def test_validate_rejects_newline_between_heading_marker_and_objective(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            body_text = "##\nObjective\nImplement the requested worker-spec validation.\n"
+            contract, body = self.write_inputs(tmp, body_text=body_text)
+            out = tmp / "spec.md"
+
+            proc = self.run_helper(contract, body, out, "--validate")
+
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("objective", proc.stderr.lower())
+            self.assertFalse(out.exists())
+
     def test_validate_rejects_placeholder_only_objective_exits_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
