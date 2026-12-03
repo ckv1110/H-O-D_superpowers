@@ -22,7 +22,10 @@ def resolve_orca_cmd(override: str | None = None) -> str:
 
 
 def _normalize_cwd(cwd: str | Path) -> Path:
-    return Path(cwd).expanduser().resolve()
+    path = Path(cwd).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    return path
 
 
 def build_devin_command(
