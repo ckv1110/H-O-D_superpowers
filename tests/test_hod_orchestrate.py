@@ -70,13 +70,14 @@ class TestHodOrchestrate(unittest.TestCase):
                 hod_orchestrate.plan_grid_splits(count)
 
     def test_build_devin_command_includes_trust_flag_and_optional_cwd(self) -> None:
+        child_cwd = Path.cwd() / "worktrees" / "child one"
         command = hod_orchestrate.build_devin_command(
             Path("configs/worker config.implementer.json"),
             "swe-2-1-xhigh",
-            cwd=Path("C:/worktrees/child one"),
+            cwd=child_cwd,
         )
 
-        self.assertTrue(command.startswith("cd 'C:/worktrees/child one' && "))
+        self.assertTrue(command.startswith(f"cd '{child_cwd.as_posix()}' && "))
         self.assertIn("--config 'configs/worker config.implementer.json'", command)
         self.assertIn("--model swe-2-1-xhigh", command)
         self.assertIn("--permission-mode normal", command)
@@ -92,15 +93,16 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertNotIn("--respect-workspace-trust false", trusted)
 
     def test_build_devin_command_quotes_shell_metacharacters(self) -> None:
+        child_cwd = Path.cwd() / "worktrees" / "child;$(id) $HOME"
         command = hod_orchestrate.build_devin_command(
             Path("configs/worker;$(id)$HOME config.json"),
             "swe-2-1-high",
-            cwd=Path("C:/worktrees/child;$(id) $HOME"),
+            cwd=child_cwd,
         )
 
         self.assertEqual(
             command,
-            "cd 'C:/worktrees/child;$(id) $HOME' && "
+            f"cd '{child_cwd.as_posix()}' && "
             "devin --config 'configs/worker;$(id)$HOME config.json' "
             "--model swe-2-1-high --permission-mode normal --respect-workspace-trust false",
         )
@@ -293,7 +295,7 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertNotIn("--worktree", worker_start)
 
     def test_launch_with_cwd_uses_resolved_child_worktree_and_omits_cd(self) -> None:
-        child_cwd = Path("C:/worktrees/child one")
+        child_cwd = Path.cwd() / "worktrees" / "child one"
         child_selector = "identity:wt2:local:child-instance"
 
         def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
@@ -303,7 +305,7 @@ class TestHodOrchestrate(unittest.TestCase):
                     {
                         "result": {
                             "worktree": {
-                                "id": "repo-123::C:/worktrees/child one",
+                                "id": f"repo-123::{child_cwd.as_posix()}",
                                 "identity": {"key": "wt2:local:child-instance"},
                                 "address": {"worktree": child_selector},
                             }
@@ -335,10 +337,10 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertEqual(_value_after(create_call, "--worktree"), child_selector)
         devin_command = _value_after(create_call, "--command")
         self.assertTrue(devin_command.startswith("devin "))
-        self.assertNotIn("cd 'C:/worktrees/child one' &&", devin_command)
+        self.assertNotIn(f"cd '{child_cwd.as_posix()}' &&", devin_command)
 
     def test_launch_with_unresolved_cwd_falls_back_to_parent_and_keeps_cd(self) -> None:
-        child_cwd = Path("C:/worktrees/folder one")
+        child_cwd = Path.cwd() / "worktrees" / "folder one"
 
         def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
             if _is_command(argv, "worktree", "show"):
@@ -368,7 +370,7 @@ class TestHodOrchestrate(unittest.TestCase):
         create_call = next(call for call in runner.calls if _is_command(call, "terminal", "create"))
         self.assertEqual(_value_after(create_call, "--worktree"), "parent-worktree")
         devin_command = _value_after(create_call, "--command")
-        self.assertTrue(devin_command.startswith("cd 'C:/worktrees/folder one' && devin "))
+        self.assertTrue(devin_command.startswith(f"cd '{child_cwd.as_posix()}' && devin "))
 
     def test_launch_recovers_from_agent_trust_workspace_when_auto_trust_enabled(self) -> None:
         wait_calls = 0
@@ -512,7 +514,7 @@ class TestHodOrchestrate(unittest.TestCase):
         )
 
     def test_launch_wave_grid_pane_zero_uses_resolved_cwd_worktree(self) -> None:
-        child_cwd = Path("C:/worktrees/grid child")
+        child_cwd = Path.cwd() / "worktrees" / "grid child"
         child_selector = "identity:wt2:local:grid-child"
 
         def handler(argv: list[str], index: int, kwargs: dict) -> subprocess.CompletedProcess[str]:
@@ -522,7 +524,7 @@ class TestHodOrchestrate(unittest.TestCase):
                     {
                         "result": {
                             "worktree": {
-                                "id": "repo-123::C:/worktrees/grid child",
+                                "id": f"repo-123::{child_cwd.as_posix()}",
                                 "address": {"worktree": child_selector},
                             }
                         }
@@ -562,7 +564,7 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertEqual(_value_after(create_call, "--worktree"), child_selector)
         devin_command = _value_after(create_call, "--command")
         self.assertTrue(devin_command.startswith("devin "))
-        self.assertNotIn("cd 'C:/worktrees/grid child' &&", devin_command)
+        self.assertNotIn(f"cd '{child_cwd.as_posix()}' &&", devin_command)
 
     def test_launch_wave_grid_mixed_cwd_keeps_no_cwd_item_in_parent(self) -> None:
         child_cwd = Path.cwd() / "worktrees" / "mixed child"
