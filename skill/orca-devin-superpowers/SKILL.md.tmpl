@@ -90,10 +90,10 @@ Build review packages without opening diffs:
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/review_package.py --mode git --repo <repo> --base <BASE> --head HEAD --out <plan-workspace>/task-<N>-review-pkg.md
 ```
 
-Use helper commands instead of hand-rolled plumbing:
+Use helper commands:
 
 ```bash
-{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch --worktree <selector> --title <title> --config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> --task <task_id> --json
+{{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch --worktree <selector> --title <title> --config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> --permission-mode dangerous --task <task_id> --json
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py launch-wave --layout grid --parent-worktree <parent> --tab-title "Wave K: <name>" --manifest <manifest> --json
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py release --dispatch <dispatch_id> --json
 {{PYTHON_CMD}} {{DEVIN_WORKER_DIR}}/hod_orchestrate.py release-wave --close-tab --manifest <manifest> --json

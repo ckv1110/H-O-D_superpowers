@@ -79,7 +79,7 @@ class TestHodOrchestrate(unittest.TestCase):
         self.assertTrue(command.startswith("cd 'C:/worktrees/child one' && "))
         self.assertIn("--config 'configs/worker config.implementer.json'", command)
         self.assertIn("--model swe-2-1-xhigh", command)
-        self.assertIn("--permission-mode dangerous", command)
+        self.assertIn("--permission-mode normal", command)
         self.assertTrue(command.endswith("--respect-workspace-trust false"))
 
         trusted = hod_orchestrate.build_devin_command(
@@ -102,7 +102,7 @@ class TestHodOrchestrate(unittest.TestCase):
             command,
             "cd 'C:/worktrees/child;$(id) $HOME' && "
             "devin --config 'configs/worker;$(id)$HOME config.json' "
-            "--model swe-2-1-high --permission-mode dangerous --respect-workspace-trust false",
+            "--model swe-2-1-high --permission-mode normal --respect-workspace-trust false",
         )
 
     def test_build_devin_command_supports_reviewer_normal_permission_mode(self) -> None:
@@ -114,6 +114,105 @@ class TestHodOrchestrate(unittest.TestCase):
 
         self.assertIn("--permission-mode normal", command)
         self.assertNotIn("--permission-mode dangerous", command)
+
+    def test_helper_default_permission_mode_is_normal(self) -> None:
+        command = hod_orchestrate.build_devin_command(
+            Path("worker/config.implementer.json"),
+            "swe-2-1-high",
+        )
+        self.assertIn("--permission-mode normal", command)
+        self.assertNotIn("--permission-mode dangerous", command)
+
+        result = hod_orchestrate.launch_worker(
+            worktree="wave-worktree",
+            title="Implement API",
+            config=Path("worker/config.implementer.json"),
+            model="swe-2-1-high",
+            task_id="task-123",
+            dry_run=True,
+            orca_cmd="orca-test",
+        )
+        terminal_create = result["commands"][0]
+        devin_command = _value_after(terminal_create, "--command")
+        self.assertIn("--permission-mode normal", devin_command)
+        self.assertNotIn("--permission-mode dangerous", devin_command)
+
+        item = hod_orchestrate._normalize_wave_item(
+            {
+                "title": "Implement API",
+                "config": "worker/config.implementer.json",
+                "model": "swe-2-1-high",
+                "task_id": "task-123",
+            },
+            0,
+            require_worktree=False,
+        )
+        self.assertEqual(item["permission_mode"], "normal")
+
+        args = hod_orchestrate._build_parser().parse_args(
+            [
+                "launch",
+                "--worktree",
+                "wave-worktree",
+                "--title",
+                "Implement API",
+                "--config",
+                "worker/config.implementer.json",
+                "--model",
+                "swe-2-1-high",
+                "--task",
+                "task-123",
+            ]
+        )
+        self.assertEqual(args.permission_mode, "normal")
+
+    def test_implementer_launch_accepts_explicit_dangerous_permission_mode(self) -> None:
+        result = hod_orchestrate.launch_worker(
+            worktree="wave-worktree",
+            title="Implement API",
+            config=Path("worker/config.implementer.json"),
+            model="swe-2-1-high",
+            task_id="task-123",
+            permission_mode="dangerous",
+            dry_run=True,
+            orca_cmd="orca-test",
+        )
+        terminal_create = result["commands"][0]
+        devin_command = _value_after(terminal_create, "--command")
+        self.assertIn("--permission-mode dangerous", devin_command)
+        self.assertNotIn("--permission-mode normal", devin_command)
+
+        item = hod_orchestrate._normalize_wave_item(
+            {
+                "title": "Implement API",
+                "config": "worker/config.implementer.json",
+                "model": "swe-2-1-high",
+                "task_id": "task-123",
+                "permission_mode": "dangerous",
+            },
+            0,
+            require_worktree=False,
+        )
+        self.assertEqual(item["permission_mode"], "dangerous")
+
+        args = hod_orchestrate._build_parser().parse_args(
+            [
+                "launch",
+                "--worktree",
+                "wave-worktree",
+                "--title",
+                "Implement API",
+                "--config",
+                "worker/config.implementer.json",
+                "--model",
+                "swe-2-1-high",
+                "--task",
+                "task-123",
+                "--permission-mode",
+                "dangerous",
+            ]
+        )
+        self.assertEqual(args.permission_mode, "dangerous")
 
     def test_cli_deps_accepts_json_array_or_comma_values(self) -> None:
         self.assertEqual(hod_orchestrate._parse_deps("task-a, task-b"), ["task-a", "task-b"])

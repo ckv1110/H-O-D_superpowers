@@ -76,7 +76,7 @@ Use these helpers instead of hand-written shell plumbing. Keep specs, packages, 
 Use grid waves only for 2-4 independent tasks with disjoint write ownership.
 
 1. Create one Orca child worktree for each task.
-2. Write a JSON launch manifest. Include each title, config, model, task, and child path.
+2. Write a JSON launch manifest. Include each title, config, model, task, child path, and implementer `"permission_mode": "dangerous"` override.
 3. Launch the wave. Save the complete launch JSON receipt as the release manifest:
 
 ```bash

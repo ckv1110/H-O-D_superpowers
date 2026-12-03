@@ -145,6 +145,21 @@ class TestSkillTemplates(unittest.TestCase):
         self.assertIn("config.reviewer.json --model swe-2-1-high --permission-mode normal", text)
         self.assertNotIn("config.reviewer.json --model swe-2-1-high --permission-mode dangerous", text)
 
+    def test_implementer_launch_commands_use_explicit_dangerous_permission_mode(self) -> None:
+        text = self.skill_text()
+        self.assertIn(
+            "hod_orchestrate.py launch --worktree <selector> --title <title> "
+            "--config {{DEVIN_WORKER_DIR}}/config.implementer.json --model swe-2-1-<tier> "
+            "--permission-mode dangerous --task <task_id> --json",
+            text,
+        )
+        self.assertIn(
+            "devin --config {{DEVIN_WORKER_DIR}}/config.implementer.json "
+            "--model swe-2-1-high --permission-mode dangerous",
+            text,
+        )
+        self.assertIn('"permission_mode": "dangerous"', self.reference_text("parallel-waves.md"))
+
 
 if __name__ == "__main__":
     unittest.main()

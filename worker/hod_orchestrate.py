@@ -28,7 +28,7 @@ def _normalize_cwd(cwd: str | Path) -> Path:
 def build_devin_command(
     config_path: Path,
     model: str,
-    permission_mode: str = "dangerous",
+    permission_mode: str = "normal",
     respect_workspace_trust: bool = False,
     cwd: Path | None = None,
 ) -> str:
@@ -428,7 +428,7 @@ def launch_worker(
     retry_of: str | None = None,
     cwd: Path | None = None,
     shell: str | None = None,
-    permission_mode: str = "dangerous",
+    permission_mode: str = "normal",
     respect_workspace_trust: bool = False,
     wait_timeout_ms: int = 60000,
     auto_trust: bool = False,
@@ -603,7 +603,7 @@ def _normalize_wave_item(item: dict, index: int, require_worktree: bool) -> dict
         "retry_of": item.get("retry_of") or item.get("retry-of"),
         "cwd": _normalize_cwd(item["cwd"]) if item.get("cwd") is not None else None,
         "shell": item.get("shell"),
-        "permission_mode": item.get("permission_mode", item.get("permission-mode", "dangerous")),
+        "permission_mode": item.get("permission_mode", item.get("permission-mode", "normal")),
         "respect_workspace_trust": bool(
             item.get("respect_workspace_trust", item.get("respect-workspace-trust", False))
         ),
@@ -1181,7 +1181,7 @@ def _build_parser() -> argparse.ArgumentParser:
     launch.add_argument("--retry-of")
     launch.add_argument("--cwd")
     launch.add_argument("--shell")
-    launch.add_argument("--permission-mode", default="dangerous")
+    launch.add_argument("--permission-mode", default="normal")
     launch.add_argument("--respect-workspace-trust", action="store_true", default=False)
     launch.add_argument("--wait-timeout-ms", type=int, default=60000)
     launch.add_argument("--auto-trust", action="store_true")

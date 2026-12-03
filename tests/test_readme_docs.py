@@ -28,6 +28,9 @@ class TestReadmeDocs(unittest.TestCase):
         self.assertIn("<plan-workspace>/wave<K>-release-manifest.json", release_block)
         self.assertNotIn("<plan-workspace>/wave<K>-launch-manifest.json", release_block)
 
+    def test_wave_manifest_documents_explicit_implementer_permission_mode(self) -> None:
+        self.assertIn('"permission_mode": "dangerous"', self.readme_text())
+
     def test_soul_append_sets_a_hermes_home_fallback(self) -> None:
         text = self.readme_text()
         windows_fallback = 'HERMES_HOME="${HERMES_HOME:-${LOCALAPPDATA:+$LOCALAPPDATA/hermes}}"'

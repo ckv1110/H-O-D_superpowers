@@ -25,7 +25,7 @@ Do not use raw `git worktree add`. Record each returned selector/path in the wav
 
 ## 3. Manifest and Grid Launch
 
-Write a JSON manifest with one entry per task. Include the task id or run/spec information required by `hod_orchestrate.py`, the child worktree selector/path as `cwd` or worktree data, title, contract, model, spec file, and optional dependencies. Keep the manifest on disk; do not paste it into chat.
+Write a JSON manifest with one entry per task. Include the task id or run/spec information required by `hod_orchestrate.py`, the child worktree selector/path as `cwd` or worktree data, title, contract, model, spec file, and optional dependencies. For implementer items, set `"permission_mode": "dangerous"` explicitly; the helper default is `normal`. Keep the manifest on disk; do not paste it into chat.
 
 Launch the wave with:
 
