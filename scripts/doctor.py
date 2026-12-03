@@ -63,7 +63,7 @@ def worker_config_issues(cfg: Dict[str, Any], role: str) -> List[str]:
 
 def run_cmd(cmd: List[str], timeout: int = 15) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)
@@ -223,13 +223,16 @@ def check_all(
     if impl_cfg_path.is_file():
         try:
             cfg = json.loads(impl_cfg_path.read_text(encoding="utf-8"))
-            issues = worker_config_issues(cfg, "implementer")
-            impl_ok = not issues
-            impl_detail = (
-                f"valid (hooks={'hooks' in cfg}, org_id={'org_id' in (cfg.get('devin') or {})})"
-                if impl_ok
-                else "; ".join(issues)
-            )
+            if not isinstance(cfg, dict):
+                impl_detail = "config must be a JSON object"
+            else:
+                issues = worker_config_issues(cfg, "implementer")
+                impl_ok = not issues
+                impl_detail = (
+                    f"valid (hooks={'hooks' in cfg}, org_id={'org_id' in (cfg.get('devin') or {})})"
+                    if impl_ok
+                    else "; ".join(issues)
+                )
         except (OSError, ValueError) as exc:
             impl_detail = f"Invalid JSON: {exc}"
     record("config_implementer", impl_ok, impl_detail, "Run `scripts/install.py`.")
@@ -241,9 +244,12 @@ def check_all(
     if rev_cfg_path.is_file():
         try:
             cfg = json.loads(rev_cfg_path.read_text(encoding="utf-8"))
-            issues = worker_config_issues(cfg, "reviewer")
-            rev_ok = not issues
-            rev_detail = f"valid ({len(REVIEWER_REQUIRED_DENY)} deny entries verified)" if rev_ok else "; ".join(issues)
+            if not isinstance(cfg, dict):
+                rev_detail = "config must be a JSON object"
+            else:
+                issues = worker_config_issues(cfg, "reviewer")
+                rev_ok = not issues
+                rev_detail = f"valid ({len(REVIEWER_REQUIRED_DENY)} deny entries verified)" if rev_ok else "; ".join(issues)
         except (OSError, ValueError) as exc:
             rev_detail = f"Invalid JSON: {exc}"
     record("config_reviewer", rev_ok, rev_detail, "Run `scripts/install.py`.")
@@ -263,18 +269,23 @@ def check_all(
     missing_docs = [path.name for path in rendered_docs if not path.is_file()]
     empty_docs: List[str] = []
     unresolved_docs: List[str] = []
+    unreadable_docs: List[str] = []
     has_helper = False
     if not missing_docs:
         texts: Dict[Path, str] = {}
         for path in rendered_docs:
-            text = path.read_text(encoding="utf-8")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                unreadable_docs.append(path.name)
+                continue
             texts[path] = text
             if not text.strip():
                 empty_docs.append(path.name)
             if "{{" in text:
                 unresolved_docs.append(path.name)
-        has_helper = "write_worker_spec.py" in texts[skill_path]
-    skill_ok = not missing_docs and not empty_docs and not unresolved_docs and has_helper
+        has_helper = "write_worker_spec.py" in texts.get(skill_path, "")
+    skill_ok = not missing_docs and not empty_docs and not unresolved_docs and not unreadable_docs and has_helper
     if skill_ok:
         skill_detail = f"SKILL.md plus {len(SKILL_REFERENCES)} references rendered"
     else:
@@ -285,7 +296,9 @@ def check_all(
             problems.append("empty: " + ", ".join(empty_docs))
         if unresolved_docs:
             problems.append("unresolved placeholders: " + ", ".join(unresolved_docs))
-        if not missing_docs and not has_helper:
+        if unreadable_docs:
+            problems.append("unreadable: " + ", ".join(unreadable_docs))
+        if not missing_docs and not unreadable_docs and not has_helper:
             problems.append("SKILL.md missing write_worker_spec.py reference")
         skill_detail = "; ".join(problems)
     record("hermes_skill", skill_ok, skill_detail, "Run `scripts/install.py`.")

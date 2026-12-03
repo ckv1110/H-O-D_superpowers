@@ -566,6 +566,46 @@ class TestDoctorFailureDetection(unittest.TestCase):
             self.assertFalse(checks["worker_helpers"]["ok"])
             self.assertFalse(checks["write_worker_spec_smoke"]["ok"])
 
+    def test_doctor_fails_cleanly_when_worker_config_is_not_json_object(self) -> None:
+        for config_name, check_name in (
+            ("config.implementer.json", "config_implementer"),
+            ("config.reviewer.json", "config_reviewer"),
+        ):
+            with self.subTest(config=config_name), tempfile.TemporaryDirectory() as tmp:
+                hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+                (devin_dir / "worker" / config_name).write_text("[]\n", encoding="utf-8")
+                doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+                self.assertFalse(doc["ok"])
+                check = self._check_map(doc)[check_name]
+                self.assertFalse(check["ok"])
+                self.assertIn("config must be a JSON object", check["detail"])
+
+    def test_doctor_fails_cleanly_when_reference_is_invalid_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+            reference = (
+                hermes_home
+                / "skills"
+                / "autonomous-ai-agents"
+                / "orca-devin-superpowers"
+                / "references"
+                / "fix-loop.md"
+            )
+            reference.write_bytes(b"\xff\xfe\x00invalid utf-8")
+            doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+            self.assertFalse(doc["ok"])
+            check = self._check_map(doc)["hermes_skill"]
+            self.assertFalse(check["ok"])
+            self.assertIn("fix-loop.md", check["detail"])
+            self.assertIn("unreadable", check["detail"])
+
+    def test_hod_orchestrate_smoke_handles_non_ascii_config_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hod-\u4e01-") as tmp:
+            hermes_home, devin_dir, _ = _setup_installed_fixture(Path(tmp))
+            doc = doctor.check_all(hermes_home, devin_dir, skip_cli=True)
+            check = self._check_map(doc)["hod_orchestrate_smoke"]
+            self.assertTrue(check["ok"], json.dumps(check, indent=2, ensure_ascii=False))
+
 
 class TestRepoTemplatesAndSanitization(unittest.TestCase):
     def test_contracts_and_templates_are_valid(self) -> None:
