@@ -2,9 +2,20 @@
 """Concatenate an Orca worker contract and task body into one worker spec."""
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
+
+
+def _normalize_path(path):
+    """Convert MSYS-style paths (/e/...) to native paths on Windows."""
+    s = str(path)
+    if os.name == "nt":
+        match = re.match(r"^/([A-Za-z])/(.*)$", s)
+        if match:
+            s = f"{match.group(1).upper()}:/{match.group(2)}"
+    return Path(s)
 
 
 OBJECTIVE_HEADING_RE = re.compile(r"(?m)^##[ \t]+Objective[ \t]*\r?$")
@@ -30,7 +41,7 @@ def read_input(path, label):
 def _require_path_errors(require_paths):
     errors = []
     for path in require_paths:
-        if not Path(path).is_file():
+        if not _normalize_path(path).is_file():
             errors.append(f"required path does not exist or is not a file: {path}")
     return errors
 
@@ -77,12 +88,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
-    contract_path = Path(args.contract)
-    body_path = Path(args.body)
-    out_path = Path(args.out)
+    contract_path = _normalize_path(args.contract)
+    body_path = _normalize_path(args.body)
+    out_path = _normalize_path(args.out)
     contract = read_input(contract_path, "contract")
     body = read_input(body_path, "body")
-    require_paths = [Path(path) for path in args.require_path]
+    require_paths = [_normalize_path(path) for path in args.require_path]
 
     if args.validate:
         validation_errors = validate_spec_inputs(contract, body, require_paths)
