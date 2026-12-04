@@ -119,6 +119,14 @@ class TestSkillTemplates(unittest.TestCase):
         self.assertIn("returns its full output in `worker_done --body`", text)
         self.assertIn("<plan-workspace>/preflight-audit.md", text)
 
+    def test_preflight_audit_covers_plan_and_spec_with_suggested_improvements(self) -> None:
+        text = self.reference_text("preflight.md")
+        self.assertIn("audit both the plan and the spec", text)
+        self.assertIn("### Suggested Plan Improvements", text)
+        self.assertIn("### Suggested Spec Improvements", text)
+        self.assertIn("### Spec Gaps", text)
+        self.assertIn("not only achieve the goal better but also enhance it", text)
+
     def test_parallel_waves_documents_grid_launch_and_wave_release(self) -> None:
         text = self.reference_text("parallel-waves.md")
         self.assertIn("--layout grid", text)
