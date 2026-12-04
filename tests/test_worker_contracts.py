@@ -151,7 +151,10 @@ class TestWorkerContracts(unittest.TestCase):
             "static code/path verification only",
             "### Conflict Table",
             "### Plan & Dependency Gaps",
+            "### Spec Gaps",
             "### Brief Enrichment Signatures",
+            "### Suggested Plan Improvements",
+            "### Suggested Spec Improvements",
             "### Audit Verdict",
         ):
             self.assertIn(marker, text)

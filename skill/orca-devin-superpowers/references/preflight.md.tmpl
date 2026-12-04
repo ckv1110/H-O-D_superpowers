@@ -4,7 +4,7 @@ Load this reference before Task 1 when the plan has **>=3 tasks** or touches **m
 
 ## Purpose
 
-Run one read-only `orca-swe-plan-audit.md` worker at `swe-2-1-xhigh` to catch plan/spec conflicts, dependency gaps, missing verification, and incorrect file ownership before any implementation worker starts. The audit performs static code/path verification only; it does not run tests and must not modify files, git state, or the plan workspace.
+Run one read-only `orca-swe-plan-audit.md` worker at `swe-2-1-xhigh` to audit both the plan and the spec before any implementation worker starts. The audit catches plan/spec conflicts, dependency gaps, missing verification, and incorrect file ownership, and suggests improvements to both that would not only achieve the goal better but also enhance it. The audit performs static code/path verification only; it does not run tests and must not modify files, git state, or the plan workspace.
 
 ## Inputs Hermes Prepares
 
@@ -27,8 +27,19 @@ The audit is read-only and returns its full output in `worker_done --body` rathe
 
 - `### Conflict Table`
 - `### Plan & Dependency Gaps`
+- `### Spec Gaps`
 - `### Brief Enrichment Signatures`
+- `### Suggested Plan Improvements`
+- `### Suggested Spec Improvements`
 - `### Audit Verdict`
+
+## Suggested Improvements
+
+The audit returns two sets of suggestions: `### Suggested Plan Improvements` and `### Suggested Spec Improvements`. Each contains 2-4 concrete ideas with evidence from the codebase. These are suggestions, not requirements — the plan and spec are not rejected for lacking them.
+
+Use the plan improvements to refine the plan before Task 1: better task ordering, additional capabilities, or optimizations that would make the plan more effective. Use the spec improvements to refine the spec: clearer acceptance criteria, additional verification, better scope definition, or additional capabilities the spec could add.
+
+Do not silently drop an audit finding. Every suggestion ends in `Ruling`, `No conflict`, or a user question.
 
 ## Conflict-Table Ledger Format
 
