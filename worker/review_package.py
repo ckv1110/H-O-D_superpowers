@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,16 @@ from pathlib import Path
 
 class ReviewPackageError(Exception):
     pass
+
+
+def _normalize_path(path):
+    """Convert MSYS-style paths (/e/...) to native paths on Windows."""
+    s = str(path)
+    if os.name == "nt":
+        match = re.match(r"^/([A-Za-z])/(.*)$", s)
+        if match:
+            s = f"{match.group(1).upper()}:/{match.group(2)}"
+    return Path(s)
 
 
 _GIT_GLOBAL_ARGS = [
@@ -145,7 +156,7 @@ def build_git_review_package(
     context_lines: int = 10,
     max_diff_bytes: int = 200_000,
 ) -> str:
-    repo = Path(repo)
+    repo = _normalize_path(repo)
     if not repo.is_dir():
         raise ReviewPackageError(f"repo does not exist or is not a directory: {repo}")
     if max_diff_bytes < 0:
@@ -202,7 +213,7 @@ def build_files_review_package(
     label: str = "Workspace Files",
     max_bytes_per_file: int = 40_000,
 ) -> str:
-    paths = [Path(file) for file in files]
+    paths = [_normalize_path(file) for file in files]
     if not paths:
         raise ReviewPackageError("files must be non-empty")
     if max_bytes_per_file < 0:
@@ -262,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.mode == "git":
             package = build_git_review_package(
-                Path(args.repo),
+                _normalize_path(args.repo),
                 args.base,
                 args.head,
                 plan=args.plan,
@@ -271,11 +282,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             package = build_files_review_package(
-                [Path(file) for file in args.files],
+                [_normalize_path(file) for file in args.files],
                 label=args.label,
                 max_bytes_per_file=args.max_bytes_per_file,
             )
-        out_path = Path(args.out)
+        out_path = _normalize_path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(package)

@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -22,7 +23,12 @@ def resolve_orca_cmd(override: str | None = None) -> str:
 
 
 def _normalize_cwd(cwd: str | Path) -> Path:
-    path = Path(cwd).expanduser()
+    s = str(cwd)
+    if os.name == "nt":
+        match = re.match(r"^/([A-Za-z])/(.*)$", s)
+        if match:
+            s = f"{match.group(1).upper()}:/{match.group(2)}"
+    path = Path(s).expanduser()
     if path.is_absolute():
         return path.resolve()
     return path
@@ -935,6 +941,7 @@ def launch_wave(
     selected_parent = parent_worktree or items[0].get("worktree")
     if not selected_parent:
         raise ValueError("grid layout requires parent_worktree or manifest[0].worktree")
+    selected_parent = _normalize_cwd(selected_parent).as_posix()
     return _launch_grid_wave(
         items, selected_parent, tab_title or "Wave", clamped_workers,
         auto_trust, dry_run, orca_cmd, env, runner,
